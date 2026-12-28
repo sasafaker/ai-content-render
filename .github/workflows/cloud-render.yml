@@ -1,0 +1,94 @@
+name: Cloud Render Worker
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: 'Render Job ID from Firestore render_jobs'
+        required: true
+        type: string
+      payload_b64:
+        description: 'Optional base64 JSON payload fallback'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      RENDER_JOB_ID: ${{ inputs.job_id }}
+      PAYLOAD_B64: ${{ inputs.payload_b64 }}
+      APP_BASE_URL: ${{ secrets.APP_BASE_URL }}
+      RENDER_WEBHOOK_SECRET: ${{ secrets.RENDER_WEBHOOK_SECRET }}
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_REPOSITORY: ${{ github.repository }}
+      RELEASE_TAG: renders-latest
+      REMOTION_CHROME_ARGS: '--no-sandbox --disable-setuid-sandbox --disable-dev-shm-usage'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install FFmpeg and Noto CJK fonts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg fonts-noto-cjk fonts-noto-color-emoji fontconfig
+          sudo fc-cache -fv
+
+      - name: Cache render-worker and video-studio node_modules
+        uses: actions/cache@v4
+        with:
+          path: |
+            render-worker/node_modules
+            video-studio/node_modules
+            ~/.cache/remotion
+          key: remotion-deps-${{ runner.os }}-${{ hashFiles('render-worker/package.json', 'video-studio/package-lock.json') }}
+          restore-keys: |
+            remotion-deps-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: |
+          cd render-worker && npm install --omit=dev --no-audit --no-fund
+          cd ../video-studio && npm ci --no-audit --no-fund
+
+      - name: Ensure Remotion Chromium browser
+        run: |
+          cd video-studio && npx remotion browser ensure
+
+      - name: Ensure Release tag exists
+        run: |
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" \
+              --title "Cloud Render Outputs (Latest)" \
+              --notes "Auto-generated video outputs from AI Content Factory cloud render worker." \
+              --latest=false
+          fi
+
+      - name: Copy shared Edge-TTS & de-AI narrative modules
+        run: |
+          cp cloud-app/edgeTts.js render-worker/edgeTts.js
+          cp cloud-app/narrativeEngine.js render-worker/narrativeEngine.js
+
+      - name: Run cloud render worker and upload to GitHub Releases
+        working-directory: render-worker
+        run: node worker.js
+
+      - name: Report failure callback if workflow errored
+        if: failure()
+        run: |
+          if [ -n "${APP_BASE_URL}" ] && [ -n "${RENDER_WEBHOOK_SECRET}" ] && [ -n "${RENDER_JOB_ID}" ]; then
+            curl -sS -X POST "${APP_BASE_URL%/}/api/internal/render-jobs/${RENDER_JOB_ID}/complete" \
+              -H "Content-Type: application/json" \
+              -H "X-Render-Secret: ${RENDER_WEBHOOK_SECRET}" \
+              -d '{"status":"failed","error":"GitHub Actions workflow failed before completion. Check Actions logs."}' || true
+          fi

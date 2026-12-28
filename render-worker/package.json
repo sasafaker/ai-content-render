@@ -1,0 +1,12 @@
+{
+  "name": "ai-content-render-worker",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node worker.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
