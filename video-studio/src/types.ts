@@ -59,6 +59,7 @@ export interface SceneItem {
     | 'workflow_demo'
     | 'pitfall_card'
     | 'summary_cta';
+  camera_layout?: 'full_host_hook' | 'split_evidence' | 'pip_visual' | 'closeup_turn' | 'host_cta';
   source_url?: string;
   backdropRel?: string;
   assetRel?: string;
@@ -68,6 +69,7 @@ export interface SceneItem {
   transition?: string;
   highlight_keywords?: string[];
   fact_tag?: string;
+  beat?: string;
 }
 
 export interface SegmentProps {
@@ -83,6 +85,19 @@ export interface SegmentProps {
   globalEndRatio: number;
   scene: SceneItem;
   subtitles: SubtitleCue[];
+}
+
+export interface CommercialSegmentProps extends SegmentProps {
+  platform?: 'douyin' | 'bilibili' | 'xiaohongshu';
+  visualMode?: 'digital_human_studio' | 'masked_editorial' | 'kinetic_broll';
+  creatorLabel?: string;
+  brandName?: string;
+  avatarRel?: string;
+  avatarIsVideo?: boolean;
+  screenshotRel?: string;
+  sourceDomain?: string;
+  sourceUrl?: string;
+  audioEnergy?: number[];
 }
 
 export interface CoverProps {

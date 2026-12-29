@@ -6,7 +6,8 @@ import { BilibiliSceneSegment } from './compositions/BilibiliSceneSegment';
 import { BilibiliCover } from './compositions/BilibiliCover';
 import { XiaohongshuSceneSegment } from './compositions/XiaohongshuSceneSegment';
 import { XiaohongshuCover } from './compositions/XiaohongshuCover';
-import type { CoverProps, SegmentProps } from './types';
+import { CommercialAvatarReel } from './compositions/CommercialAvatarReel';
+import type { CommercialSegmentProps, CoverProps, SegmentProps } from './types';
 
 const defaultStrategy = {
   style_id: 'tech_fast_cut',
@@ -57,6 +58,22 @@ const defaultSegmentProps: SegmentProps = {
   subtitles: [{ start: 0, end: 3.8, text: '一题三创，独立生成三平台成片' }],
 };
 
+const defaultCommercialProps: CommercialSegmentProps = {
+  ...defaultSegmentProps,
+  platform: 'douyin',
+  visualMode: 'masked_editorial',
+  creatorLabel: '口罩哥 · 快拆锐评',
+  brandName: '锋线实验室',
+  avatarRel: 'avatars/masked_geek.jpg',
+  avatarIsVideo: false,
+  sourceDomain: 'github.com',
+  scene: {
+    ...defaultSegmentProps.scene,
+    beat: '反差定调',
+    camera_layout: 'full_host_hook',
+  },
+};
+
 const defaultCoverProps: CoverProps = {
   domain: '科技/AI',
   headline: '热点速拆',
@@ -79,6 +96,39 @@ const dynamicCalc = (w: number, h: number) => ({ props }: { props: Record<string
 export const RemotionRoot: React.FC = () => {
   return (
     <>
+      {/* V2.0 Commercial Digital Human Reels */}
+      <Composition
+        id="DouyinCommercialReel"
+        component={CommercialAvatarReel as unknown as React.FC<Record<string, unknown>>}
+        width={1080}
+        height={1920}
+        fps={30}
+        durationInFrames={120}
+        defaultProps={{ ...defaultCommercialProps, platform: 'douyin' } as unknown as Record<string, unknown>}
+        calculateMetadata={dynamicCalc(1080, 1920)}
+      />
+      <Composition
+        id="BilibiliCommercialReel"
+        component={CommercialAvatarReel as unknown as React.FC<Record<string, unknown>>}
+        width={1920}
+        height={1080}
+        fps={30}
+        durationInFrames={120}
+        defaultProps={{ ...defaultCommercialProps, platform: 'bilibili' } as unknown as Record<string, unknown>}
+        calculateMetadata={dynamicCalc(1920, 1080)}
+      />
+      <Composition
+        id="XiaohongshuCommercialReel"
+        component={CommercialAvatarReel as unknown as React.FC<Record<string, unknown>>}
+        width={1080}
+        height={1440}
+        fps={30}
+        durationInFrames={120}
+        defaultProps={{ ...defaultCommercialProps, platform: 'xiaohongshu' } as unknown as Record<string, unknown>}
+        calculateMetadata={dynamicCalc(1080, 1440)}
+      />
+
+      {/* Legacy V1.x Compositions (preserved for backwards compatibility) */}
       <Composition
         id="DouyinSceneSegment"
         component={DouyinSceneSegment as unknown as React.FC<Record<string, unknown>>}

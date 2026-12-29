@@ -25,6 +25,12 @@ jobs:
       PAYLOAD_B64: ${{ inputs.payload_b64 }}
       APP_BASE_URL: ${{ secrets.APP_BASE_URL }}
       RENDER_WEBHOOK_SECRET: ${{ secrets.RENDER_WEBHOOK_SECRET }}
+      FISH_API_KEY: ${{ secrets.FISH_API_KEY }}
+      MINIMAX_API_KEY: ${{ secrets.MINIMAX_API_KEY }}
+      MINIMAX_GROUP_ID: ${{ secrets.MINIMAX_GROUP_ID }}
+      ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+      DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
+      FAL_KEY: ${{ secrets.FAL_KEY }}
       GH_TOKEN: ${{ github.token }}
       GITHUB_REPOSITORY: ${{ github.repository }}
       RELEASE_TAG: renders-latest
@@ -74,12 +80,13 @@ jobs:
               --latest=false
           fi
 
-      - name: Copy shared Edge-TTS & de-AI narrative modules
+      - name: Copy shared TTS, voice studio & de-AI narrative modules
         run: |
           cp cloud-app/edgeTts.js render-worker/edgeTts.js
+          cp cloud-app/voiceEngine.js render-worker/voiceEngine.js
           cp cloud-app/narrativeEngine.js render-worker/narrativeEngine.js
 
-      - name: Run cloud render worker and upload to GitHub Releases
+      - name: Run commercial cloud render worker and upload to GitHub Releases
         working-directory: render-worker
         run: node worker.js
 

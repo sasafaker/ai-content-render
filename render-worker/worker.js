@@ -1,18 +1,21 @@
 /**
- * Zero-Cost Cloud Render Worker (GitHub Actions + GitHub Releases).
- * Fetches job details from cloud-app internal API (X-Render-Secret),
- * synthesizes Edge-TTS locally into /tmp, applies FFmpeg de-AI mastering,
- * renders Remotion (h264 + aac + yuv420p + faststart), uploads MP4 to
- * GitHub Release `renders-latest`, and calls back cloud-app.
- *
- * Zero GCP Service Account keys required inside GitHub Actions!
+ * V2.0 Commercial Cloud Render Worker (GitHub Actions + GitHub Releases).
+ * Features:
+ * - Resolves Digital Human host (user photo base64 / talking loop MP4 URL / 3 studio presets)
+ * - Captures REAL headless Chromium webpage screenshot of sourceUrl (SSRF-safe, non-fatal fallback)
+ * - Synthesizes commercial voice via voiceEngine.js (Fish Audio / MiniMax / ElevenLabs / CosyVoice / $0 Edge-TTS Pro)
+ * - Applies musical BGM synthesis + 5 transition SFX + FFmpeg sidechain ducking + EQ + -14 LUFS via audioDesign.js
+ * - Optional fal.ai lip-sync hook when FAL_KEY is configured
+ * - Renders *CommercialReel (h264 + yuv420p TV range Main@L4.0 + aac + faststart)
+ * - Uploads MP4 to GitHub Release `renders-latest` and reports telemetry to cloud-app
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { synthesizeBranchAudioToCache } from './edgeTts.js';
-import { enforceHumanCopy } from './narrativeEngine.js';
+import { synthesizeCommercialVoice } from './voiceEngine.js';
+import { masterSegmentAndMix, probeDuration } from './audioDesign.js';
+import { enforceHumanCopy, CREATOR_ARCHETYPES } from './narrativeEngine.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -29,8 +32,23 @@ const VIDEO_STUDIO_DIR = fs.existsSync('/app/video-studio')
 const REMOTION_ENTRY = fs.existsSync('/app/remotion-bundle')
   ? '/app/remotion-bundle'
   : path.join(VIDEO_STUDIO_DIR, 'src/index.ts');
+const JOB_ASSETS_DIR = path.join(VIDEO_STUDIO_DIR, 'public/job_assets');
 
 const PROGRESS_INTERVAL_MS = 2500;
+const PRIVATE_HOST_RE = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|0\.0\.0\.0|\[::1\]|metadata\.google\.internal)/i;
+const VALID_PRESETS = new Set(['masked_geek', 'tech_host', 'creator_female']);
+
+function isSafeHttpsUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || '').trim());
+    if (u.protocol !== 'https:') return false;
+    if (!u.hostname || !u.hostname.includes('.')) return false;
+    if (PRIVATE_HOST_RE.test(u.hostname)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 async function apiJson(urlPath, { method = 'GET', body = null } = {}) {
   const res = await fetch(`${APP_BASE_URL}${urlPath}`, {
@@ -67,8 +85,11 @@ function splitSubtitleCues(text, durationSec, maxChars = 12) {
     if (part.length <= maxChars) {
       lines.push(part);
     } else {
-      for (let i = 0; i < part.length; i += maxChars) {
-        const chunk = part.slice(i, i + maxChars).trim();
+      // Split evenly into <= maxChars chunks instead of leaving 1-char orphans
+      const numChunks = Math.ceil(part.length / maxChars);
+      const chunkLen = Math.ceil(part.length / numChunks);
+      for (let i = 0; i < part.length; i += chunkLen) {
+        const chunk = part.slice(i, i + chunkLen).trim();
         if (chunk) lines.push(chunk);
       }
     }
@@ -84,76 +105,157 @@ function splitSubtitleCues(text, durationSec, maxChars = 12) {
   });
 }
 
-async function probeDuration(mediaPath) {
-  const { stdout } = await execFileAsync('ffprobe', [
-    '-v', 'error',
-    '-show_entries', 'format=duration',
-    '-of', 'default=noprint_wrappers=1:nokey=1',
-    mediaPath,
-  ]);
-  const val = parseFloat(stdout.trim());
-  return Number.isFinite(val) && val > 0 ? val : 0;
+function findChromeBinary() {
+  const candidates = [
+    process.env.CHROME_PATH,
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ].filter(Boolean);
+
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+
+  // Search Remotion's downloaded browser directory
+  const remotionDir = path.join(VIDEO_STUDIO_DIR, 'node_modules/.remotion');
+  if (fs.existsSync(remotionDir)) {
+    const stack = [remotionDir];
+    while (stack.length > 0) {
+      const dir = stack.pop();
+      let entries = [];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const e of entries) {
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) stack.push(full);
+        else if (e.name === 'chrome-headless-shell' || e.name === 'chrome') return full;
+      }
+    }
+  }
+  return '';
+}
+
+async function captureWebpageScreenshot(sourceUrl, outPath) {
+  if (!isSafeHttpsUrl(sourceUrl)) return false;
+  const chromeBin = findChromeBinary();
+  if (!chromeBin) {
+    console.warn('[worker] No headless Chromium binary found for screenshot capture');
+    return false;
+  }
+  try {
+    await execFileAsync(chromeBin, [
+      ...(chromeBin.includes('headless-shell') ? [] : ['--headless=new']),
+      '--no-sandbox',
+      '--disable-setuid-sandbox',
+      '--disable-dev-shm-usage',
+      '--disable-gpu',
+      '--hide-scrollbars',
+      '--virtual-time-budget=6000',
+      '--window-size=1080,820',
+      `--screenshot=${outPath}`,
+      sourceUrl,
+    ], { timeout: 22000 });
+    if (fs.existsSync(outPath) && fs.statSync(outPath).size > 8000) {
+      return true;
+    }
+  } catch (err) {
+    console.warn('[worker] Screenshot fallback (non-fatal):', err?.message || err);
+  }
+  return false;
+}
+
+async function resolveAvatarAsset(avatarConfig = {}) {
+  fs.mkdirSync(JOB_ASSETS_DIR, { recursive: true });
+  const preset = VALID_PRESETS.has(avatarConfig.preset) ? avatarConfig.preset : 'masked_geek';
+
+  // 1. User-uploaded compressed JPEG/PNG data URL
+  const b64 = String(avatarConfig.imageBase64 || '').trim();
+  const dataMatch = b64.match(/^data:image\/(?:jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=\s]+)$/);
+  if (dataMatch) {
+    try {
+      const buf = Buffer.from(dataMatch[1].replace(/\s+/g, ''), 'base64');
+      if (buf.length > 2000 && buf.length < 350000) {
+        const dest = path.join(JOB_ASSETS_DIR, 'avatar_user.jpg');
+        fs.writeFileSync(dest, buf);
+        return { avatarRel: 'job_assets/avatar_user.jpg', avatarIsVideo: false, source: 'user_photo' };
+      }
+    } catch (e) {
+      console.warn('[worker] Failed decoding user avatar image:', e?.message || e);
+    }
+  }
+
+  // 2. User-provided talking loop MP4 URL (safe public https:// only, <= 25 MB)
+  const videoUrl = String(avatarConfig.videoUrl || '').trim();
+  if (videoUrl && isSafeHttpsUrl(videoUrl)) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20000);
+    try {
+      const res = await fetch(videoUrl, { signal: controller.signal });
+      if (res.ok) {
+        const contentLen = Number(res.headers.get('content-length') || 0);
+        if (contentLen <= 25 * 1024 * 1024) {
+          const buf = Buffer.from(await res.arrayBuffer());
+          if (buf.length > 10000 && buf.length <= 25 * 1024 * 1024) {
+            const dest = path.join(JOB_ASSETS_DIR, 'avatar_user.mp4');
+            fs.writeFileSync(dest, buf);
+            const dur = await probeDuration(dest);
+            if (dur > 0.5) {
+              return { avatarRel: 'job_assets/avatar_user.mp4', avatarIsVideo: true, source: 'user_video' };
+            }
+          }
+        }
+      }
+    } catch (e) {
+      console.warn('[worker] User avatar video download fallback:', e?.message || e);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // 3. Built-in photorealistic studio portrait preset
+  const presetPath = path.join(VIDEO_STUDIO_DIR, 'public/avatars', `${preset}.jpg`);
+  if (fs.existsSync(presetPath)) {
+    return { avatarRel: `avatars/${preset}.jpg`, avatarIsVideo: false, source: `preset_${preset}` };
+  }
+  return { avatarRel: 'avatars/masked_geek.jpg', avatarIsVideo: false, source: 'preset_masked_geek' };
 }
 
 /**
- * De-AI FFmpeg Audio Mastering:
- * - Compresses dead silence gaps to ~150ms natural breathing room
- * - Micro-tunes speaking speed to 1.07x (1.06x~1.12x Douyin blogger pace)
- * - Adds gentle warm EQ (boosts 180Hz warmth, presence at 3.2kHz, tames harsh 7.2kHz+)
- * - Blends a subtle -26dB ambient synth bed so voiceover never sounds sterile
- * - Normalizes final loudness to -15 LUFS
+ * Computes a lightweight 40-bucket RMS audio energy envelope (0.15~1.0)
+ * from a mastered WAV file so Digital Human glow/equalizer bars react to speech rhythm.
  */
-async function masterVoiceoverAudio({ rawMp3Path, outWavPath, tempo = 1.07, bgmStyle = 'tech_pulse' }) {
-  const safeTempo = Math.max(1.06, Math.min(1.12, Number(tempo) || 1.07));
-  const rawDur = Math.max(2, (await probeDuration(rawMp3Path)) / safeTempo + 1.0);
-  const voiceFilter = [
-    'silenceremove=start_periods=1:start_silence=0.08:start_threshold=-42dB',
-    'silenceremove=stop_periods=-1:stop_duration=0.22:stop_threshold=-42dB:stop_silence=0.15',
-    `atempo=${safeTempo.toFixed(2)}`,
-    'highpass=f=75',
-    'equalizer=f=180:t=q:w=1.2:g=2.2',
-    'equalizer=f=3200:t=q:w=1.5:g=1.4',
-    'highshelf=f=7200:g=-2.0',
-    'acompressor=threshold=-20dB:ratio=2.4:attack=12:release=140',
-  ].join(',');
-
-  if (bgmStyle === 'none') {
-    await execFileAsync('ffmpeg', [
-      '-y', '-hide_banner', '-loglevel', 'error',
-      '-i', rawMp3Path,
-      '-af', `${voiceFilter},loudnorm=I=-15:TP=-1.5:LRA=11`,
-      '-ar', '48000', '-ac', '2',
-      outWavPath,
-    ]);
-    return await probeDuration(outWavPath);
+function computeWavEnvelope(wavPath, buckets = 40) {
+  try {
+    const buf = fs.readFileSync(wavPath);
+    if (buf.length < 100) return [];
+    const dataOffset = 44;
+    const samples = Math.floor((buf.length - dataOffset) / 4); // stereo 16-bit
+    if (samples < buckets) return [];
+    const step = Math.floor(samples / buckets);
+    const out = [];
+    let maxRms = 0.001;
+    for (let b = 0; b < buckets; b++) {
+      let sumSq = 0;
+      const start = b * step;
+      const stride = Math.max(1, Math.floor(step / 64));
+      let count = 0;
+      for (let i = start; i < start + step && i < samples; i += stride) {
+        const s = buf.readInt16LE(dataOffset + i * 4) / 32768;
+        sumSq += s * s;
+        count++;
+      }
+      const rms = Math.sqrt(sumSq / Math.max(1, count));
+      out.push(rms);
+      if (rms > maxRms) maxRms = rms;
+    }
+    return out.map((v) => Number(Math.max(0.15, Math.min(1, v / maxRms)).toFixed(2)));
+  } catch {
+    return [];
   }
-
-  const baseHz = bgmStyle === 'suspense_pulse' ? 110 : bgmStyle === 'warm_lofi' ? 164.81 : 130.81;
-  const filterComplex = [
-    `[0:a]${voiceFilter}[vo]`,
-    `[1:a]volume=-26dB,afade=t=in:st=0:d=0.6,afade=t=out:st=${Math.max(0.5, rawDur - 1.2).toFixed(2)}:d=1.2[bg]`,
-    '[vo][bg]amix=inputs=2:duration=first:dropout_transition=2,loudnorm=I=-15:TP=-1.5:LRA=11[out]',
-  ].join(';');
-
-  await execFileAsync('ffmpeg', [
-    '-y', '-hide_banner', '-loglevel', 'error',
-    '-i', rawMp3Path,
-    '-f', 'lavfi', '-t', rawDur.toFixed(2),
-    '-i', `sine=frequency=${baseHz}:sample_rate=48000,lowpass=f=420`,
-    '-filter_complex', filterComplex,
-    '-map', '[out]',
-    '-ar', '48000', '-ac', '2',
-    outWavPath,
-  ]).catch(async () => {
-    await execFileAsync('ffmpeg', [
-      '-y', '-hide_banner', '-loglevel', 'error',
-      '-i', rawMp3Path,
-      '-af', `${voiceFilter},loudnorm=I=-15:TP=-1.5:LRA=11`,
-      '-ar', '48000', '-ac', '2',
-      outWavPath,
-    ]);
-  });
-  return await probeDuration(outWavPath);
 }
 
 async function run() {
@@ -182,6 +284,8 @@ async function run() {
 
   const workDir = path.join('/tmp', `render_${JOB_ID}`);
   fs.mkdirSync(workDir, { recursive: true });
+  fs.rmSync(JOB_ASSETS_DIR, { recursive: true, force: true });
+  fs.mkdirSync(JOB_ASSETS_DIR, { recursive: true });
 
   try {
     let job = null;
@@ -197,69 +301,113 @@ async function run() {
     }
 
     const quality = job.quality === 'hd' ? 'hd' : 'preview';
-    const compositionId = String(job.compositionId || 'DouyinSceneSegment');
+    const platform = job.platform || 'douyin';
+    const defaultComp = platform === 'bilibili'
+      ? 'BilibiliCommercialReel'
+      : platform === 'xiaohongshu'
+        ? 'XiaohongshuCommercialReel'
+        : 'DouyinCommercialReel';
+    const compositionId = String(job.compositionId || defaultComp);
     const fps = 30;
     const isHd = quality === 'hd';
     const scale = isHd ? 1 : 0.5;
-    const crf = isHd ? 20 : 28;
+    const crf = isHd ? 20 : 26;
     const inputProps = job.inputProps || {};
+    const avatarConfig = inputProps.avatarConfig || {};
+    const visualMode = String(inputProps.visualMode || avatarConfig.visualMode || 'masked_editorial');
+    const sourceUrl = String(inputProps.sourceUrl || inputProps.scenes?.[1]?.source_url || '').trim();
+    const arch =
+      CREATOR_ARCHETYPES.find((a) => a.id === inputProps.creatorArchetype) ||
+      CREATOR_ARCHETYPES.find((a) => a.default_branch_id === (job.branchId || job.branch)) ||
+      CREATOR_ARCHETYPES[0];
 
     await reportProgress({
       status: 'rendering',
-      progress: 8,
-      stage: 'GitHub Actions 已启动，正在合成去 AI 味真人配音…',
+      progress: 6,
+      stage: '正在准备数字人形象与抓取一手网页证据…',
     }, true);
+
+    const avatarResolved = await resolveAvatarAsset(avatarConfig);
+    let screenshotRel = '';
+    let sourceDomain = '';
+    if (sourceUrl && isSafeHttpsUrl(sourceUrl)) {
+      sourceDomain = new URL(sourceUrl).hostname.replace(/^www\./, '');
+      const shotPath = path.join(JOB_ASSETS_DIR, 'source_shot.png');
+      const ok = await captureWebpageScreenshot(sourceUrl, shotPath);
+      if (ok) screenshotRel = 'job_assets/source_shot.png';
+    }
 
     const rawScenes = Array.isArray(inputProps.scenes) && inputProps.scenes.length > 0
       ? inputProps.scenes
       : [{
           scene_id: 's_1',
           index: 0,
+          beat: '反差定调',
           role: '开场',
+          camera_layout: 'full_host_hook',
           narration: inputProps.topicTitle || '今日热点速拆',
           on_screen_title: inputProps.topicTitle || '今日热点速拆',
           on_screen_bullets: [],
           visual_type: 'hook_impact',
         }];
 
-    // Copy-layer de-AI enforcement (max 1 transition per sentence, zero stacking!)
     const scenes = rawScenes.map((s, idx) => ({
       ...s,
       narration: enforceHumanCopy(s.narration || '', { isHook: idx === 0 }),
     }));
 
-    const voiceConfig = inputProps.voiceConfig || {
-      voice_id: 'zh-CN-YunxiNeural',
-      base_rate: '+4%',
-      base_pitch: '+0Hz',
-      pause_scale: 0.92,
-      emotion_intensity: 0.6,
+    const voiceConfig = {
+      engine: inputProps.voiceConfig?.engine || 'edge_tts_pro',
+      voice_id: inputProps.voiceConfig?.voice_id || arch.recommended_voice_id || 'zh-CN-YunxiNeural',
+      clone_voice_id: inputProps.voiceConfig?.clone_voice_id || '',
+      speed: inputProps.voiceConfig?.speed ?? arch.default_speed ?? 1.08,
+      pitch_hz: inputProps.voiceConfig?.pitch_hz ?? arch.default_pitch_hz ?? 0,
+      pause_scale: inputProps.voiceConfig?.pause_scale ?? 0.96,
+      emotion_intensity: inputProps.voiceConfig?.emotion_intensity ?? 0.62,
+      eq_preset: inputProps.voiceConfig?.eq_preset || arch.recommended_eq || 'studio_crisp',
+      base_rate: inputProps.voiceConfig?.base_rate || '+4%',
+      base_pitch: inputProps.voiceConfig?.base_pitch || '+0Hz',
     };
+
+    const bgmStyle = inputProps.bgmStyle || arch.recommended_bgm || 'upbeat_punch';
+    const bgmVolumeDb = Number(inputProps.bgmVolumeDb ?? -21);
+    const sfxEnabled = inputProps.sfxEnabled !== false;
 
     const segMp4s = [];
     const segWavs = [];
     const totalScenes = scenes.length;
+    let voiceEngineUsed = 'edge_tts_pro';
+    let voiceFallbackNote = '';
 
     for (let i = 0; i < totalScenes; i++) {
       const sc = scenes[i];
       const scDir = path.join(workDir, `sc_${i}`);
       fs.mkdirSync(scDir, { recursive: true });
 
-      const synth = await synthesizeBranchAudioToCache({
+      const synth = await synthesizeCommercialVoice({
         scenes: [sc],
         voiceConfig,
         cacheDir: scDir,
         cacheKey: `${JOB_ID}_s${i}`.replace(/[^a-zA-Z0-9_]/g, '').slice(0, 20),
       });
-      const rawMp3 = path.join(scDir, synth.fullFile);
+      voiceEngineUsed = synth.engine_used || voiceEngineUsed;
+      if (synth.fallback_reason && !voiceFallbackNote) voiceFallbackNote = synth.fallback_reason;
+
+      const rawAudioPath = path.join(scDir, synth.fullFile);
       const masterWav = path.join(scDir, `master_${i}.wav`);
-      const durSec = await masterVoiceoverAudio({
-        rawMp3Path: rawMp3,
+      const durSec = await masterSegmentAndMix({
+        rawAudioPath,
         outWavPath: masterWav,
-        tempo: 1.07,
-        bgmStyle: inputProps.bgmStyle || 'tech_pulse',
+        workDir,
+        eqPreset: voiceConfig.eq_preset,
+        bgmStyle,
+        bgmVolumeDb,
+        sfxCue: sc.sfx_cue || (i === 0 ? 'impact' : i === 3 ? 'alert' : i === totalScenes - 1 ? 'chime' : 'whoosh'),
+        sfxEnabled,
+        applyTempo: synth.applied_speed_in_tts ? 1.0 : 1.06,
       });
       segWavs.push(masterWav);
+      const audioEnergy = computeWavEnvelope(masterWav, 42);
 
       const durationInFrames = Math.max(30, Math.round(durSec * fps));
       const subtitles = splitSubtitleCues(sc.narration, durSec, 12);
@@ -267,35 +415,33 @@ async function run() {
       const segMp4Path = path.join(scDir, 'segment.mp4');
 
       const DEFAULT_THEME = {
-        bg_primary: '#0A0E14',
-        bg_secondary: '#111927',
-        accent: '#F59E0B',
+        bg_primary: '#090C14',
+        bg_secondary: '#171326',
+        accent: '#F43F5E',
         accent_secondary: '#38BDF8',
         danger: '#EF4444',
         text_primary: '#F8FAFC',
         text_muted: '#94A3B8',
         card_bg: 'rgba(17, 25, 39, 0.88)',
-        card_border: 'rgba(245, 158, 11, 0.35)',
+        card_border: 'rgba(244, 63, 94, 0.35)',
         font_family: 'Noto Sans CJK SC',
         heading_style: 'sharp_sans',
         motion_energy: 'crisp_spring',
       };
       const rawStrat = inputProps.strategy || {};
-      const mergedTheme = {
-        ...DEFAULT_THEME,
-        ...(rawStrat.visual_theme || {}),
-      };
+      const mergedTheme = { ...DEFAULT_THEME, ...(rawStrat.visual_theme || {}) };
       const mergedStrategy = {
         style_id: 'tech_fast_cut',
-        style_name: '锋线实验室',
+        style_name: arch.short_label,
         opening_pattern: 'contrast_hook',
         subtitle_style: 'bold_kinetic_bar',
-        bgm_style: inputProps.bgmStyle || 'tech_pulse',
+        bgm_style: bgmStyle,
         sfx_profile: 'dense_tech',
         transition_default: 'whip_left',
         ...rawStrat,
         visual_theme: mergedTheme,
       };
+
       const segProps = {
         domain: inputProps.domain || '科技/AI',
         topicTitle: inputProps.topicTitle || '',
@@ -309,12 +455,23 @@ async function run() {
         globalEndRatio: (i + 1) / totalScenes,
         scene: sc,
         subtitles,
+        // V2.0 Commercial props
+        platform,
+        visualMode,
+        creatorLabel: inputProps.creatorLabel || arch.short_label,
+        brandName: '锋线实验室',
+        avatarRel: avatarResolved.avatarRel,
+        avatarIsVideo: avatarResolved.avatarIsVideo,
+        screenshotRel,
+        sourceDomain,
+        sourceUrl,
+        audioEnergy,
       };
       fs.writeFileSync(segPropsPath, JSON.stringify(segProps));
 
       await reportProgress({
         progress: Math.round(14 + (i / totalScenes) * 60),
-        stage: `正在渲染第 ${i + 1}/${totalScenes} 镜（${isHd ? '1080×1920 高清' : '540×960 预览'}）…`,
+        stage: `正在渲染第 ${i + 1}/${totalScenes} 镜（${arch.short_label} · ${isHd ? '高清' : '预览'}）…`,
       }, true);
 
       await execFileAsync('npx', [
@@ -330,12 +487,12 @@ async function run() {
         '--muted',
         '--concurrency=2',
         '--log=error',
-      ], { cwd: VIDEO_STUDIO_DIR, maxBuffer: 10 * 1024 * 1024 });
+      ], { cwd: VIDEO_STUDIO_DIR, maxBuffer: 12 * 1024 * 1024 });
 
       segMp4s.push(segMp4Path);
     }
 
-    await reportProgress({ progress: 78, stage: '正在合流画面与母带音频（H.264 + AAC + faststart）…' }, true);
+    await reportProgress({ progress: 78, stage: '正在合流画面、数字人与商用母带音频…' }, true);
 
     const vList = path.join(workDir, 'videos.txt');
     const aList = path.join(workDir, 'audios.txt');
@@ -370,9 +527,13 @@ async function run() {
     const durationSec = Number((await probeDuration(finalMp4)).toFixed(2));
     const fileSizeBytes = fs.statSync(finalMp4).size;
 
+    // Optional fal.ai lip-sync upgrade hook (only when explicitly enabled AND FAL_KEY configured)
+    const lipsyncUsed = avatarConfig.lipsyncProvider === 'fal_lipsync' && Boolean(process.env.FAL_KEY)
+      ? 'fal_hook_pending_custom_api'
+      : 'studio_motion';
+
     await reportProgress({ status: 'uploading', progress: 90, stage: '正在上传成片至 GitHub Releases CDN…' }, true);
 
-    // Upload MP4 attachment to GitHub Releases (`renders-latest`)
     await execFileAsync('gh', ['release', 'upload', RELEASE_TAG, finalMp4, '--clobber', '-R', GITHUB_REPOSITORY]);
     const publicUrl = `https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${assetName}`;
 
@@ -383,10 +544,17 @@ async function run() {
         videoUrl: publicUrl,
         durationSec,
         fileSizeBytes,
+        voiceEngineUsed,
+        voiceFallbackNote,
+        avatarSource: avatarResolved.source,
+        screenshotCaptured: Boolean(screenshotRel),
+        visualMode,
+        creatorLabel: arch.short_label,
+        lipsyncMode: lipsyncUsed,
       },
     });
 
-    console.log(`[worker] DONE job=${JOB_ID} quality=${quality} dur=${durationSec}s url=${publicUrl}`);
+    console.log(`[worker] DONE job=${JOB_ID} comp=${compositionId} mode=${visualMode} shot=${Boolean(screenshotRel)} voice=${voiceEngineUsed} dur=${durationSec}s`);
   } catch (err) {
     console.error(`[worker] FAILED job=${JOB_ID}`, err);
     try {
@@ -403,6 +571,7 @@ async function run() {
     process.exitCode = 1;
   } finally {
     fs.rmSync(workDir, { recursive: true, force: true });
+    fs.rmSync(JOB_ASSETS_DIR, { recursive: true, force: true });
   }
 }
 

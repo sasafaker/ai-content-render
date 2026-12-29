@@ -209,11 +209,131 @@ function sanitizeMetaNarration(text) {
   return out.replace(/[！!]{2,}/g, '！').replace(/\s{2,}/g, ' ').trim();
 }
 
-export function extractEntities(topicTitle, background, domain, sources = [], verifiedFacts = []) {
-  const combined = `${topicTitle || ''} ${background || ''} ${(verifiedFacts || []).map((f) => f.claim || '').join(' ')}`;
+export const CREATOR_ARCHETYPES = [
+  {
+    id: 'mask_report',
+    name: '口罩哥式 · 60秒研报爆破流',
+    short_label: '口罩哥 · 快拆锐评',
+    reference_creators: '口罩哥（研报60秒快拆结构）',
+    craft_note: '零废话开场直接抛利益冲突与反常识结论，短句连击、数字锚定、一针见血拆虚火。不抄原句和口头禅，只用节奏与视角。',
+    default_branch_id: 'sharp_mythbuster',
+    recommended_visual_mode: 'masked_editorial',
+    recommended_avatar_preset: 'masked_geek',
+    recommended_voice_id: 'zh-CN-YunxiNeural',
+    recommended_eq: 'studio_crisp',
+    recommended_bgm: 'upbeat_punch',
+    default_speed: 1.12,
+    default_pitch_hz: 0,
+    tag_color: '#F43F5E',
+  },
+  {
+    id: 'fireship_fast',
+    name: 'Fireship/极客湾式 · 100秒极速拆解',
+    short_label: 'Fireship · 极速拆解',
+    reference_creators: 'Fireship / 极客湾（高密度冷幽默拆解）',
+    craft_note: '开场 2 秒直接讲清它动了哪一层架构，用冷幽默点破行业通病，快节奏图文证据轰炸，边界摊开讲。',
+    default_branch_id: 'geek_benchmarker',
+    recommended_visual_mode: 'kinetic_broll',
+    recommended_avatar_preset: 'tech_host',
+    recommended_voice_id: 'zh-CN-YunjianNeural',
+    recommended_eq: 'studio_crisp',
+    recommended_bgm: 'tech_pulse',
+    default_speed: 1.14,
+    default_pitch_hz: -1,
+    tag_color: '#38BDF8',
+  },
+  {
+    id: 'xiaolin_story',
+    name: '小Lin说式 · 悬念切片反差流',
+    short_label: '小Lin说 · 悬念切片',
+    reference_creators: '小Lin说（生活画面切入＋层层反转）',
+    craft_note: '从普通人每天碰到的一个尴尬瞬间切入，把枯燥变化翻译成人话故事，中间主动降速留白制造拐点。',
+    default_branch_id: 'noir_storyteller',
+    recommended_visual_mode: 'digital_human_studio',
+    recommended_avatar_preset: 'tech_host',
+    recommended_voice_id: 'zh-CN-YunyangNeural',
+    recommended_eq: 'documentary_deep',
+    recommended_bgm: 'suspense_pulse',
+    default_speed: 1.05,
+    default_pitch_hz: -1,
+    tag_color: '#E11D48',
+  },
+  {
+    id: 'qiuzhi_test',
+    name: '秋芝2046式 · 实操体感种草流',
+    short_label: '秋芝 · 实操种草',
+    reference_creators: '秋芝2046（第一人称实测＋省心结论）',
+    craft_note: '像身边懂行的朋友直接帮你试完排坑：先说适不适合你，再给能立刻照做的 3 步验证法，坦诚劝退不需要的人。',
+    default_branch_id: 'insider_playbook',
+    recommended_visual_mode: 'digital_human_studio',
+    recommended_avatar_preset: 'creator_female',
+    recommended_voice_id: 'zh-CN-XiaoxiaoNeural',
+    recommended_eq: 'podcast_warm',
+    recommended_bgm: 'warm_lofi',
+    default_speed: 1.07,
+    default_pitch_hz: 0,
+    tag_color: '#F59E0B',
+  },
+];
+
+/**
+ * Smart Chinese/English truncation that cuts at punctuation or word boundaries
+ * instead of slicing a Chinese phrase in half.
+ */
+export function smartShort(text, maxLen = 18) {
+  const clean = String(text || '')
+    .replace(/[「」『』]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[，。！？；：、,.!?]+$/g, '');
+  if (!clean || clean.length <= maxLen) return clean;
+
+  // Prefer natural clause boundaries before maxLen
+  const punctPositions = [];
+  for (let i = 0; i < Math.min(clean.length, maxLen + 1); i++) {
+    if ('，。！？；：、|｜—'.includes(clean[i])) punctPositions.push(i);
+  }
+  const bestPunct = punctPositions.filter((p) => p >= Math.floor(maxLen * 0.48) && p <= maxLen).pop();
+  if (bestPunct) {
+    return clean.slice(0, bestPunct).replace(/[\s·|｜—\-:：,，、]+$/g, '').trim();
+  }
+
+  // Try whitespace boundary for mixed Chinese/English phrases
+  const spaceIdx = clean.lastIndexOf(' ', maxLen);
+  if (spaceIdx >= Math.floor(maxLen * 0.5)) {
+    return clean.slice(0, spaceIdx).replace(/[\s·|｜—\-:：,，、]+$/g, '').trim();
+  }
+
+  // Look just slightly past maxLen for a closing clause delimiter (<= +2 chars) to avoid cutting a word
+  for (let i = maxLen; i < Math.min(clean.length, maxLen + 3); i++) {
+    if ('，。！？；：、'.includes(clean[i])) {
+      return clean.slice(0, i).replace(/[\s·|｜—\-:：,，、]+$/g, '').trim();
+    }
+  }
+
+  // Otherwise drop trailing orphan 1-char connector before cutting cleanly
+  let cut = clean.slice(0, maxLen).replace(/(的|了|和|与|在|就|而|或|把|被|向|从|让|及|等)$/, '').replace(/[\s·|｜—\-:：,，、]+$/g, '');
+  if (cut.length < 4) cut = clean.slice(0, maxLen);
+  return cut.trim();
+}
+
+function isInternalDirectorText(s) {
+  const t = String(s || '');
+  return /(从人们在|最常遇到的小麻烦切入|作为证据带出来|切换动作切入|分支\s*[ABCD]|锋线实验室原创|平台内部指标|确定性基线|审核流程)/.test(t);
+}
+
+function sanitizeBullet(raw, fallback, maxLen = 16) {
+  const t = String(raw || '').trim();
+  if (!t || isInternalDirectorText(t)) return smartShort(fallback, maxLen);
+  return smartShort(t, maxLen);
+}
+
+export function extractEntities(topicTitle, background, domain, sources = [], verifiedFacts = [], webContext = null) {
+  const extraCtx = webContext?.summary || '';
+  const combined = `${topicTitle || ''} ${background || ''} ${extraCtx} ${(verifiedFacts || []).map((f) => f.claim || '').join(' ')}`;
   const low = combined.toLowerCase();
   const repoM = String(topicTitle || '').match(/([a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+)/);
-  const repoFull = repoM ? repoM[1] : '';
+  const repoFull = repoM ? repoM[1] : (webContext?.kind === 'github_repo' ? webContext.title : '');
   const subject = repoFull
     ? repoFull.split('/').pop()
     : String(topicTitle || '').replace(/^(GitHub\s*飙升项目|GitHub\s*热门项目|测试选题[:：]?)\s*/i, '').split(/[：:|｜—-]/)[0].trim().slice(0, 14) || String(topicTitle || '').slice(0, 12);
@@ -229,209 +349,268 @@ export function extractEntities(topicTitle, background, domain, sources = [], ve
   const isAgentGui = /(agent|智能体|harness|herdr)/.test(low) && /(gui|client|客户端|桌面|app)/.test(low);
   const isPaper = /(paper|arxiv|huggingface|论文|benchmark)/.test(low);
   const isCode = /(代码|编程|code|ide|插件|cli|本地运行)/.test(low);
-  const srcDisplay = cleanSourceDisplay(sources[0]?.name || '');
-  const srcUrl = sources[0]?.url || '';
-  const factClean = String(verifiedFacts[0]?.claim || background || topicTitle || '').replace(/^GitHub\s*飙升项目\s*/i, '').slice(0, 90);
+  const srcDisplay = cleanSourceDisplay(sources[0]?.name || (webContext?.kind === 'github_repo' ? 'GitHub 仓库主页' : ''));
+  const srcUrl = sources[0]?.url || webContext?.url || '';
+  const rawFact = String(verifiedFacts[0]?.claim || webContext?.description || background || topicTitle || '')
+    .replace(/^GitHub\s*飙升项目\s*/i, '')
+    .trim();
+  const factClean = smartShort(rawFact, 60);
 
   const domainHints = {
-    '商业/财经': '大家看财报或新闻时习惯先找涨跌结论，却经常漏掉真正影响现金流和预期的细节。',
-    '游戏': '玩家最烦的不是难，而是宣传片里看着过瘾，进游戏半小时才发现手感和节奏完全不是一回事。',
-    '动漫': '观众追番时，第一集能不能留下，往往取决于一个具体的画面反差而不是宏大设定。',
-    '生活': '普通人买工具或学方法，怕的不是花钱，而是折腾一晚上最后还是退回老办法。',
-    '美食': '好吃与否藏在火候和配料比例里，不是靠一串夸张形容词堆出来的。',
-    '旅行': '真正有用的攻略会提前告诉你哪里排队不值得，而不只是放几张滤镜拉满的风景图。',
+    '商业/财经': '大家看消息习惯先找涨跌，却漏掉真正影响现金流和预期的细节。',
+    '游戏': '宣传片看着过瘾没用，进游戏半小时手感和节奏才决定留不留。',
+    '动漫': '第一集能不能留住人，靠的是具体的画面反差，不是宏大设定。',
+    '生活': '买工具最怕折腾一晚上，最后还是退回老办法。',
+    '美食': '好吃藏在火候和比例里，不是靠一串夸张形容词堆出来的。',
+    '旅行': '真正有用的攻略先告诉你哪里排队不值，而不只是放滤镜风景图。',
   };
+  const starsText = typeof webContext?.stars === 'number' && webContext.stars > 0
+    ? `${webContext.stars.toLocaleString('en-US')} Star`
+    : '';
   return {
-    subject, repo_full: repoFull, os_hits: osHits, os_summary: osHits.join('、'),
-    is_github: isGithub, is_agent_gui: isAgentGui, is_paper: isPaper, is_code: isCode,
-    src_display: srcDisplay, src_url: srcUrl, fact_clean: factClean,
-    domain_hint: domainHints[domain] || '大家每天都在被各种新工具和新消息推着走，真正缺的不是信息，而是帮你挑重点的判断力。',
+    subject,
+    repo_full: repoFull,
+    os_hits: osHits,
+    os_summary: osHits.join('、'),
+    stars_text: starsText,
+    language: webContext?.language || '',
+    license: webContext?.license || '',
+    is_github: isGithub,
+    is_agent_gui: isAgentGui,
+    is_paper: isPaper,
+    is_code: isCode,
+    src_display: srcDisplay,
+    src_url: srcUrl,
+    fact_clean: factClean,
+    domain_hint: domainHints[domain] || '新消息天天刷屏，真正稀缺的是帮你省时间的判断力。',
   };
 }
 
-export function analyzeTopicUnderstanding(topicTitle, domain, background, sources = [], verifiedFacts = []) {
-  const e = extractEntities(topicTitle, background, domain, sources, verifiedFacts);
+export function analyzeTopicUnderstanding(topicTitle, domain, background, sources = [], verifiedFacts = [], webContext = null) {
+  const e = extractEntities(topicTitle, background, domain, sources, verifiedFacts, webContext);
   const sn = e.subject;
+  const statsTag = [e.stars_text, e.language, e.license].filter(Boolean).join(' · ');
+
   if (e.is_agent_gui && e.os_hits.length >= 3) {
     const desktop = e.os_hits.filter((x) => ['macOS', 'Windows', 'Linux'].includes(x));
     const mobile = e.os_hits.filter((x) => ['iPhone', '安卓'].includes(x));
     const span = desktop.length && mobile.length ? `${desktop.join('、')} 到 ${mobile.join(' 和 ')}` : e.os_summary;
     return {
-      subject: sn, entities: e,
-      interesting_core: `它没有再造一个更会聊天的模型，而是想把分散在 ${span} 上的 AI Agent 调度收进同一个图形客户端（${e.repo_full || sn}）。`,
-      why_care: '很多高频使用 AI 的人正在遭遇同一种隐形消耗：电脑开着几个终端和网页，出门又得掏手机换另一个 App，任务一断上下文全丢。',
-      real_problem_solved: '把命令行里难管的多端 Agent 调度，变成桌面和手机上都能直接点开查看的统一入口。',
-      skeptical_angle: '跨平台桌面加移动端客户端最容易踩的坑是体验割裂、版本跟得太快导致配置常变，而且公开仓库说明目前还没给出长期稳定性验证。',
-      cognitive_conflict: '大多数人以为效率瓶颈在模型还不够聪明，但真正拖慢节奏的，往往是我们在工具之间来回切换的动作。',
-      concrete_case: '你在 macOS 上跑着一个长任务，临时出门换 iPhone 跟进，以往要记着各个工具的会话在哪；它想解决的就是这种「人走了、任务断了」的尴尬。',
-      best_opening_detail: `从「电脑开着工具，出门又掏手机找会话」的切换动作切入，再亮出 ${sn} 覆盖 ${e.os_hits.length} 个系统的具体事实。`,
+      subject: sn, entities: e, stats_tag: statsTag,
+      interesting_core: `它没再卷更聪明的模型，而是把 ${span} 的智能体调度收进了同一个界面。`,
+      why_care: '电脑开着几个窗口，出门又换手机找会话，任务一断上下文全丢。',
+      real_problem_solved: '把难管的多端任务，收成桌面手机都能点的统一入口。',
+      skeptical_angle: '跨五端最容易体验割裂，仓库目前还没给长期稳定性验证。',
+      cognitive_conflict: '卡住效率的不是模型笨，而是我们在工具之间来回切窗口。',
+      concrete_case: '电脑上跑着长任务，出门掏手机接着盯，不用再翻五六个网页。',
+      best_opening_detail: '电脑刚切完窗口，出门又掏手机找记录。',
     };
   }
   if (e.is_code || e.is_github) {
+    const starLine = e.stars_text ? `目前公开仓库已经冲到 ${e.stars_text}` : '最近在开源圈讨论度窜得很快';
     return {
-      subject: sn, entities: e,
-      interesting_core: `${sn} 直接把「${e.fact_clean.slice(0, 42)}」放到了开源仓库里，让普通开发者能亲自翻看实现而不是只听宣传。`,
-      why_care: '每次新工具刷屏，最怕的是花一小时配环境，装完才发现核心功能跟自己日常干活对不上。',
-      real_problem_solved: `围绕「${e.fact_clean.slice(0, 36)}」提供了一条公开可验证的新路径。`,
-      skeptical_angle: '开源榜上的热度和日常能稳定用半年不是一回事；依赖环境、更新频率和许可范围都需要提前确认。',
-      cognitive_conflict: '热榜上看着热闹的项目很多，但真正能留进主力工作流的，通常不是功能最多的那个，而是最省心、报错最少的那个。',
-      concrete_case: '就像把新插件装进日常环境之前，老手总会先开一个临时测试目录跑一次最小任务，而不是直接改掉主力配置。',
-      best_opening_detail: `直接点出「大家总怕装完吃灰」这个真实顾虑，再落到 ${sn} 到底能替你少做哪一步。`,
+      subject: sn, entities: e, stats_tag: statsTag,
+      interesting_core: `${sn} ${starLine}，直接把「${smartShort(e.fact_clean, 24)}」摊开在源码里。`,
+      why_care: '最怕花一小时配完环境，跑起来才发现根本不适合日常干活。',
+      real_problem_solved: `给「${smartShort(e.fact_clean, 22)}」一条能亲自验证的开源路线。`,
+      skeptical_angle: '榜单热度和能稳用半年不是一回事，依赖、更新和协议都得先核对。',
+      cognitive_conflict: '留进主力流程的往往不是功能最多的，而是报错最少的。',
+      concrete_case: '老手不会直接改主力环境，而是开个临时目录先跑十分钟最小任务。',
+      best_opening_detail: '先问自己一句：装完它，我真能少切几次窗口？',
     };
   }
   return {
-    subject: sn, entities: e,
-    interesting_core: `这件事最值得留意的点在于「${e.fact_clean.slice(0, 48)}」，它踩中了 ${domain} 领域里一个一直存在却常被敷衍的痛点。`,
+    subject: sn, entities: e, stats_tag: statsTag,
+    interesting_core: `${sn} 最值得盯的是「${smartShort(e.fact_clean, 28)}」，踩中了老痛点。`,
     why_care: e.domain_hint,
-    real_problem_solved: `把「${sn}」背后真正影响普通人的利害和变化摆到台面上，而不是只重复新闻标题。`,
-    skeptical_angle: '信息刚冒头时，最容易出现把个别案例放大成普遍结论的情况；公开还没确认的细节，必须先留个问号。',
-    cognitive_conflict: '表面上看是又多了一条热门动态，往下翻一层其实是大家对原有做法累积已久的不耐烦。',
+    real_problem_solved: `把 ${sn} 背后真正影响你的变化拆开讲，不复读标题。`,
+    skeptical_angle: '热搜刚起时最容易把个例说成趋势，没确认的细节先打问号。',
+    cognitive_conflict: '表面又多了条新闻，底下其实是大家对老办法早烦透了。',
     concrete_case: e.domain_hint,
-    best_opening_detail: `从人们在 ${domain} 里最常遇到的小麻烦切入，再把 ${sn} 作为证据带出来。`,
+    best_opening_detail: `${sn} 突然被盯上，戳中的是老痛点。`,
   };
 }
 
 function tailorCopy(platform, bid, sn, u) {
+  const starHook = u.entities?.stars_text ? `开源刚拿到 ${u.entities.stars_text}，` : '';
   if (bid === 'sharp_mythbuster') {
     if (platform === 'bilibili') return {
-      hook: `每次热榜冒出新工具，评论区总有两派：一派喊革命，一派嫌折腾。${sn} 上线后我专门翻完原页，先说结论，它确实切中了一个老毛病，但也远没到能替你省掉所有麻烦的程度。`,
-      close: '说白了，好东西不是没有缺点的东西，而是缺点你知道、收益也看得见的东西。你在用这类工具时最受不了哪一点？弹幕或者评论区留一句。',
-      title: `冷静聊聊 ${sn}：它解决了真痛点，还是又一次热闹？`,
+      hook: `热榜一冒新工具，评论区就两派：一派喊革命，一派嫌折腾。${starHook}我把 ${sn} 原页翻了一遍。先说结论：它踩中了真痛点，但也远没到闭眼替你干活的程度。`,
+      close: '好工具不是没缺点，而是收益清清楚楚、代价你也接得住。你现在最受不了哪一点？弹幕直接打出来。',
+      title: `冷静拆 ${sn}：真痛点，还是又一次虚火？`,
     };
     if (platform === 'xiaohongshu') return {
-      hook: `刷到好几条都在夸 ${sn}，我忍不住先泼点温水。它确实有点东西，但未必每个人都该现在就装。`,
-      close: '不想花时间试错的话，先照前面两步看一眼就够了。你平时最常用哪个替代品，评论区换换思路。',
+      hook: `好几条都在猛夸 ${sn}，我先泼点温水。确实有点东西，但不代表每个人都该现在就装。`,
+      close: '不想浪费时间试错，照前面两步先看一眼就够。你在用哪个平替，评论区换换思路。',
       title: `${sn}先别急着跟风装`.slice(0, 20),
     };
     return {
-      hook: `又多一个 AI 工具，你真的还装得下吗？${sn} 刚冒头就冲上热榜，我翻完原页发现，它这次打的其实是个反常识的算盘。`,
-      close: '问题抛给你：你是宁愿多装一个工具统一管起来，还是干脆只留一个顺手的？评论区直接说选择。',
-      title: `又多一个工具？拆开 ${sn} 看看真本事还是虚火`,
+      hook: `又冒出个 ${sn}，你手机电脑真还装得下？${starHook}我翻完原页发现，它打的其实是笔反常识的账。`,
+      close: '选择题留给你：多装一个统一控制台，还是死守一个顺手老工具？评论区见。',
+      title: `别急着装！拆穿 ${sn} 真本事还是虚火`,
     };
   }
   if (bid === 'geek_benchmarker') {
     if (platform === 'bilibili') return {
-      hook: `这期不聊情绪，直接看 ${sn} 的底子。它做的不是又套一层聊天壳，而是把底层调度和前端界面绑在了一起，下面按原理、场景和局限三段拆开说。`,
-      close: '总体判断很清楚：如果你每天跨设备协作频率高，它值得放进测试环境盯一盯；如果只是偶尔问两个问题，暂时不用动。下期想拆哪个开源项目，留言给我。',
-      title: `【锋线拆解】${sn} 到底做了什么？架构定位、真实场景与已知局限`,
+      hook: `不聊情绪，直接看 ${sn} 的底子。${starHook}它没再套一层聊天壳，而是动了底层调度和入口。按原理、场景、短板三段拆。`,
+      close: '结论很直白：天天跨端协作的值得进测试清单；偶尔问两句的，现在别折腾。下期拆谁，留言点名。',
+      title: `【极速拆解】${sn} 到底动了哪一层？原理、场景与短板`,
     };
     if (platform === 'xiaohongshu') return {
-      hook: `很多人问 ${sn} 到底算不算刚需，我直接把官方定位翻译成大白话，看完 30 秒你就能自己判断。`,
-      close: '建议先放进收藏夹，等周末有整块时间按那 3 步试跑一轮，顺手再搬家。',
+      hook: `${sn} 到底是不是刚需？把英文介绍翻成大白话，30 秒帮你做完决定。`,
+      close: '先存着，周末腾十分钟按三步跑一轮，顺手再搬主力。',
       title: `30秒看懂${sn}值不值`.slice(0, 20),
     };
     return {
-      hook: `先把虚词拿掉，${sn} 到底干了哪一件事？一句话概括：${u.interesting_core}`,
-      close: '结论就摆在这：它解决的是多端协同的摩擦，不是替你变聪明。你需要这种统一控制台吗？',
-      title: `拿掉虚词看 ${sn}：它到底动了哪一层？`,
+      hook: `拿掉虚词，${sn} 就干了一件事。${u.interesting_core}`,
+      close: '一句话：它省的是来回切换的摩擦，不是替你变聪明。你需要这个统一入口吗？',
+      title: `100秒拆透 ${sn}：它到底省了哪一步？`,
     };
   }
   if (bid === 'noir_storyteller') {
     if (platform === 'bilibili') return {
-      hook: `不知道你有没有留意到一种奇怪的变化。过去两年大家都在追更强的新模型，可到了今天，不少人反而开始怀念桌面上只有一个干净窗口的日子。${sn} 就是在这个节点上冒出来的。`,
-      close: '一个工具或许只是过渡，但它暴露的焦虑很真实：我们不想再为 AI 当调度员了。你觉得两年后，桌面上会剩下几个 AI 入口？',
-      title: `当 AI 越来越聪明，人为什么反而开始嫌麻烦？从 ${sn} 说起`,
+      hook: `有没有发现一个怪现象？模型越来越强，不少人却开始怀念桌面只有一个窗口的日子。${sn} 就是卡在这个节点冒出来的。`,
+      close: '单个工具也许只是过渡，但它戳破的焦虑是真的：没人想继续给 AI 当传话筒。明年你的桌面还会留几个入口？',
+      title: `AI 越强人越累？从 ${sn} 看入口洗牌`,
     };
     if (platform === 'xiaohongshu') return {
-      hook: '你有没有这种瞬间：明明装了好几个提效工具，每天光是找刚才那个对话在哪，就先烦了一半。',
-      close: '有时候不是我们懒，是入口真的太碎了。你现在手机和电脑上各留了几个 AI 应用？',
-      title: `工具越多反而越累？聊聊${sn}`.slice(0, 20),
+      hook: '明明装了好几个提效软件，光找刚才那段对话在哪，就已经烦了一半。',
+      close: '不是我们懒，是入口太碎了。你手机和电脑上各留了几个 AI？',
+      title: `工具越多越累？聊聊${sn}`.slice(0, 20),
     };
     return {
-      hook: `你有没有算过，自己今天为了问 AI 一句话，一共切了几个窗口？${sn} 之所以突然被这么多人盯上，答案就藏在这个小动作里。`,
-      close: '如果明年电脑和手机只留一个入口，你最想先关掉现在桌面上哪一个？',
-      title: '为了问 AI 一句话，你今天切了几个窗口？',
+      hook: `算过没，今天为了问 AI 一句话，你一共切了几个窗口？${sn} 突然被盯上，答案就藏在这个小动作里。`,
+      close: '如果明年只留一个 AI 入口，你最先关掉现在桌面上哪一个？',
+      title: '问 AI 一句话，你今天切了几个窗口？',
     };
   }
   if (platform === 'bilibili') return {
-    hook: `跟聊熟的朋友一样，我先不给你画大饼。看 ${sn} 之前，我们先回答一个最实在的问题：它能不能帮你每天少折腾十分钟？`,
-    close: '好工具是拿来省心的，不是拿来给自己加作业的。你最近有没有挖到真正留用超过三个月的效率工具，评论区互相推荐一下。',
-    title: `说句实在话：${sn} 适合哪类人，又劝退哪类人？`,
+    hook: `像聊熟了的同事一样，我不画大饼。看 ${sn} 之前先问一句：它能不能让你每天少折腾十分钟？`,
+    close: '工具是拿来省心的，不是给自己加作业的。你留用超过三个月的效率神器是什么，评论区互相安利。',
+    title: `说句实在话：${sn} 适合谁，又劝退谁？`,
   };
   if (platform === 'xiaohongshu') return {
-    hook: `如果你和我一样不想折腾一堆冷门设置，看 ${sn} 之前先听我划三个重点，适不适合一眼就明白。`,
-    close: '这条先存着不亏，周末试跑十分钟，顺手留下，不顺手直接关掉零成本。你现在最顺手的是哪款？',
+    hook: `不想折腾一堆复杂设置的话，看 ${sn} 前先听这三个实在话，一眼判断适不适合你。`,
+    close: '先存着不亏，周末试跑十分钟，顺手留，不顺手直接删。你平时最顺手哪款？',
     title: `${sn}谁该用？3个实在话`.slice(0, 20),
   };
   return {
-    hook: `听我一句实在话，刷到 ${sn} 先别急着装。我帮你把原页看了一遍，就三件事，听完再决定。`,
-    close: '省下来的时间才是自己的。你平时用得最顺手的那个工具叫什么，评论区聊聊。',
-    title: `听句实在话：${sn} 值不值得花你十分钟？`,
+    hook: `听句实在话，刷到 ${sn} 先别急着装。原页我帮你过完了，就三件事。`,
+    close: '省下来的时间才是自己的。你现在最顺手的是哪个工具？评论区聊聊。',
+    title: `听句实在话：${sn} 值不值得花十分钟？`,
   };
 }
 
-export function buildBranchVariant({ topicTitle, domain, background, sources = [], verifiedFacts = [], platform, branchId, understanding = null }) {
+function buildKeywords(subject, fallbackA, fallbackB) {
+  const kws = [];
+  const s = String(subject || '').trim();
+  if (s && s.length <= 8) kws.push(s);
+  if (fallbackA && !kws.includes(fallbackA)) kws.push(fallbackA);
+  if (fallbackB && kws.length < 2 && !kws.includes(fallbackB)) kws.push(fallbackB);
+  return kws.slice(0, 2);
+}
+
+export function buildBranchVariant({
+  topicTitle,
+  domain,
+  background,
+  sources = [],
+  verifiedFacts = [],
+  platform,
+  branchId,
+  understanding = null,
+  webContext = null,
+}) {
   const br = STYLE_BRANCHES[branchId] || STYLE_BRANCHES.sharp_mythbuster;
   const bid = br.branch_id;
-  const u = understanding || analyzeTopicUnderstanding(topicTitle, domain, background, sources, verifiedFacts);
-  const e = u.entities || extractEntities(topicTitle, background, domain, sources, verifiedFacts);
+  const u = understanding || analyzeTopicUnderstanding(topicTitle, domain, background, sources, verifiedFacts, webContext);
+  const e = u.entities || extractEntities(topicTitle, background, domain, sources, verifiedFacts, webContext);
   const sn = u.subject || e.subject;
   const srcDisp = e.src_display;
   const tailor = tailorCopy(platform, bid, sn, u);
-  const osNote = e.os_summary ? `官方目前明确写到的支持范围涵盖 ${e.os_summary}` : `据 ${srcDisp} 当前页面公开的说明`;
+  const osNote = e.os_summary ? `目前公开写明覆盖 ${e.os_summary}` : `按 ${srcDisp} 的公开说明`;
+  const statBullet = u.stats_tag ? smartShort(u.stats_tag, 16) : `来源：${smartShort(srcDisp, 12)}`;
 
-  const mk = (sid, idx, beat, role, visual_type, on_screen_title, on_screen_bullets, narration, sfx_cue) => {
-    const clean = sanitizeMetaNarration(narration);
+  const mk = (sid, idx, beat, role, visual_type, camera_layout, on_screen_title, on_screen_bullets, narration, sfx_cue, kwA, kwB) => {
+    const clean = enforceHumanCopy(sanitizeMetaNarration(narration), { isHook: idx === 0 });
+    const cleanTitle = smartShort(on_screen_title, 14);
+    const cleanBullets = (on_screen_bullets || [])
+      .map((b) => sanitizeBullet(b, '', 16))
+      .filter(Boolean)
+      .slice(0, 2);
     return {
-      scene_id: sid, index: idx, beat, role, visual_type, on_screen_title, on_screen_bullets,
-      narration: clean, sfx_cue, duration_hint: Number(Math.max(4, clean.length / 4.2 + 0.8).toFixed(1)),
-      speech_rate: br.base_speech_rate, speech_pitch: br.base_pitch, style_branch_id: bid,
+      scene_id: sid,
+      index: idx,
+      beat,
+      role,
+      visual_type,
+      camera_layout,
+      on_screen_title: cleanTitle,
+      on_screen_bullets: cleanBullets,
+      highlight_keywords: buildKeywords(sn, kwA, kwB),
+      source_url: e.src_url || '',
+      narration: clean,
+      sfx_cue,
+      duration_hint: Number(Math.max(4, clean.length / 4.4 + 0.6).toFixed(1)),
+      speech_rate: br.base_speech_rate,
+      speech_pitch: br.base_pitch,
+      style_branch_id: bid,
     };
   };
 
   let scenes;
   if (bid === 'sharp_mythbuster') {
     scenes = [
-      mk('a_1', 0, '反差定调', '抓矛盾', 'hook_impact', `又多一个工具？先看 ${sn}`, [br.code + ' · ' + br.name, u.cognitive_conflict.slice(0, 32)], tailor.hook, 'impact'),
-      mk('a_2', 1, '原页证据', '看真实定位', 'source_evidence', `${sn} 到底干了什么`, [u.interesting_core.slice(0, 38), `参考页面：${srcDisp}`], `去翻了 ${srcDisp} 的原页说明，${sn} 其实没有瞎吹。${osNote}。它干的事很具体：${u.real_problem_solved}`, 'whoosh'),
-      mk('a_3', 2, '痛点解剖', '用场景说话', 'data_compare', '大家真正嫌烦的是这件事', [u.concrete_case.slice(0, 36), '痛点不在模型笨，在切换太碎'], `说到底，它之所以有人讨论，是因为精准戳中了日常里那件烦心事。${u.concrete_case} 拿一个新工具来管原来的工具，听着有点讽刺，但大家确实被多窗口折腾够了。`, 'riser'),
-      mk('a_4', 3, '转折泼温水', '讲清楚代价', 'pitfall_card', '先别急着夸，这几点得打问号', [u.skeptical_angle.slice(0, 36), '先试小任务，别碰主力流'], `不过，先别急着喊真香。${u.skeptical_angle} 讲道理，热榜项目更新快是好事，但对你来说，稳定干活永远排在尝鲜前面。`, 'alert'),
-      mk('a_5', 4, '态度收束', '留一个选择题', 'summary_cta', '你怎么选？评论区聊一句', ['痛点真实存在', '长期稳定性先留观'], tailor.close, 'chime'),
+      mk('a_1', 0, '反差定调', '抓矛盾', 'hook_impact', 'full_host_hook', `先别跟风装 ${sn}`, [statBullet, '反常识拆穿虚火'], tailor.hook, 'impact', '反常识', '虚火'),
+      mk('a_2', 1, '原页证据', '亮真凭据', 'source_evidence', 'split_evidence', `${sn} 到底干了啥`, [u.real_problem_solved, statBullet], `翻完 ${srcDisp} 的原页，${sn} 确实没瞎吹。${osNote}。核心就一件事：${u.real_problem_solved}`, 'whoosh', '原页', '核心'),
+      mk('a_3', 2, '痛点解剖', '直戳场景', 'data_compare', 'pip_visual', '真正让人烦的是什么', ['不是模型笨', '是切换太碎'], `它被热议，是因为戳中了那个烦人动作。${u.concrete_case} 拿新工具管旧工具，听着讽刺，但大家确实被折腾够了。`, 'pop', '切换', '折腾'),
+      mk('a_4', 3, '转折冷水', '讲清代价', 'pitfall_card', 'closeup_turn', '等等，先打两个问号', ['短期热点≠长期稳', '主力环境别硬上'], `不过别急着喊真香。${u.skeptical_angle} 稳定干活，永远排在尝鲜前面。`, 'alert', '问号', '稳定'),
+      mk('a_5', 4, '态度收束', '留选择题', 'summary_cta', 'host_cta', '你怎么选？评论区见', ['统一控制台', '单工具深用'], tailor.close, 'chime', '选择题', '评论区'),
     ];
   } else if (bid === 'geek_benchmarker') {
     scenes = [
-      mk('b_1', 0, '结论前置', '直给核心定位', 'hook_impact', `拆开 ${sn}：它动了哪一层`, [br.code + ' · ' + br.name, u.real_problem_solved.slice(0, 34)], tailor.hook, 'impact'),
-      mk('b_2', 1, '概念翻译', '把黑话讲成大白话', 'source_evidence', '翻成普通人能懂的话', [u.interesting_core.slice(0, 38), `依据：${srcDisp}`], `别被英文简介绕晕。${osNote}。说简单点，它把原本藏在命令背后的运行管理，包装成了一个桌面和手机都能直接点开看的界面。`, 'whoosh'),
-      mk('b_3', 2, '具体场景', '演示它省掉哪一步', 'workflow_demo', '放到真实一天里怎么用', [u.concrete_case.slice(0, 36), '减少跨端找上下文的断层'], `放到真实工作里看，变化大概长这样：${u.concrete_case} 如果你只有一台电脑、一次只跑一个对话，感受不会太明显；可一旦任务多了、设备多了，统一入口的价值才浮出来。`, 'pop'),
-      mk('b_4', 3, '局限与验证', '边界摊开说', 'pitfall_card', '已知短板和 3 步测试法', [u.skeptical_angle.slice(0, 34), '用非主力任务做最小测试'], `再说目前得注意的边界。${u.skeptical_angle} 我的建议很实在：先去仓库翻一下更新记录和协议，找一台备用环境跑一个小任务，确认顺手再谈迁移。`, 'alert'),
-      mk('b_5', 4, '判断落点', '给明确结论', 'summary_cta', '谁适合跟进，谁可以先观望', ['高频跨端玩家：值得进测试清单', '轻度偶尔用户：现有工具够用'], tailor.close, 'chime'),
+      mk('b_1', 0, '结论前置', '直给架构', 'hook_impact', 'full_host_hook', `拆透 ${sn} 底层`, [statBullet, '原理 · 场景 · 边界'], tailor.hook, 'impact', '底层', '调度'),
+      mk('b_2', 1, '概念翻译', '讲成人话', 'source_evidence', 'split_evidence', '翻成普通人听懂的话', [u.real_problem_solved, statBullet], `跳过英文黑话。${osNote}。它把藏在命令行背后的管理动作，包装成了直接能点开的界面。`, 'whoosh', '命令行', '界面'),
+      mk('b_3', 2, '实测场景', '算省几步', 'workflow_demo', 'pip_visual', '放进日常能省哪一步', ['单机轻用无感', '多端重度刚需'], `放到真实一天里：${u.concrete_case} 你只开一个窗口感受不强；任务一多、设备一杂，统一入口才真香。`, 'pop', '多端', '入口'),
+      mk('b_4', 3, '边界验证', '坦白短板', 'pitfall_card', 'closeup_turn', '已知短板与测试法', ['先查协议与更新', '临时目录试小活'], `再摊开短板。${u.skeptical_angle} 建议先翻更新记录和协议，开个备用环境跑小任务，稳了再迁。`, 'alert', '短板', '备用'),
+      mk('b_5', 4, '明确落点', '分人群判断', 'summary_cta', 'host_cta', '谁跟进，谁观望', ['重度玩家进清单', '轻度用户先观望'], tailor.close, 'chime', '跟进', '观望'),
     ];
   } else if (bid === 'noir_storyteller') {
     scenes = [
-      mk('c_1', 0, '画面切片', '从日常小动作起笔', 'hook_impact', '你今天切了几个窗口？', [br.code + ' · ' + br.name, u.best_opening_detail.slice(0, 34)], tailor.hook, 'impact'),
-      mk('c_2', 1, '矛盾放大', '还原被忽略的疲惫', 'quote_reveal', '效率变高了，心反而更散了', [u.why_care.slice(0, 38), '每个工具都在争你的注意力'], `这其实挺反直觉的。${u.why_care} 你以为自己是在指挥助手，很多时候其实是在给几个互不认识的助手来回传话。`, 'whoosh'),
-      mk('c_3', 2, '转折揭示', `${sn} 踩中的拐点`, 'data_compare', `为什么 ${sn} 在此时冒头`, [u.interesting_core.slice(0, 38), '重心正从模型转向入口'], `所以当你看到 ${srcDisp} 上冒出 ${sn} 时，就能理解它为什么会被记住。${u.interesting_core} 行业竞争的重心，正在从谁更聪明，慢慢往谁更顺手偏。`, 'riser'),
-      mk('c_4', 3, '冷静留白', '先锋总伴随代价', 'pitfall_card', '等等，先别急着下定论', [u.skeptical_angle.slice(0, 34), '看清方向比抢第一天安装更重要'], `等等，先别急着高兴。${u.skeptical_angle} 每一轮工具洗牌里，最先冲出来的名字未必走到最后，但它指出的那个问题，通常不会再消失了。`, 'alert'),
-      mk('c_5', 4, '余味发问', '留给观众思考', 'summary_cta', '如果只留一个入口呢', ['工具在变，人的注意力有限', '留下你的判断'], tailor.close, 'chime'),
+      mk('c_1', 0, '画面切片', '日常起笔', 'hook_impact', 'full_host_hook', '今天切了几个窗口', ['模型越强', '注意力越碎'], tailor.hook, 'impact', '窗口', '小动作'),
+      mk('c_2', 1, '矛盾放大', '点破疲惫', 'quote_reveal', 'split_evidence', '效率高了，心更散了', ['工具互相不认', '人成了传话筒'], `这挺反直觉。${u.why_care} 你以为自己在指挥 AI，其实是在给几个互不认识的工具来回传话。`, 'whoosh', '传话筒', '反直觉'),
+      mk('c_3', 2, '拐点揭示', '行业转向', 'data_compare', 'pip_visual', `${sn} 踩中的拐点`, [statBullet, '重心转向入口体验'], `所以 ${sn} 被记住毫不奇怪。${u.interesting_core} 竞争的重心，正从谁更聪明，转向谁更顺手。`, 'pop', '拐点', '顺手'),
+      mk('c_4', 3, '冷静留白', '先锋代价', 'pitfall_card', 'closeup_turn', '先别急着下定论', ['先跑者未必终局', '但痛点不会消失'], `等等，先冷静两秒。${u.skeptical_angle} 每一轮洗牌里，最先冒头的未必走到最后，但问题不会消失。`, 'alert', '冷静', '洗牌'),
+      mk('c_5', 4, '余味发问', '留给思考', 'summary_cta', 'host_cta', '只留一个入口选谁', ['工具会更迭', '注意力有限'], tailor.close, 'chime', '入口', '关掉'),
     ];
   } else {
     scenes = [
-      mk('d_1', 0, '老友开场', '先省你的时间', 'hook_impact', `听句实在话：看懂 ${sn}`, [br.code + ' · ' + br.name, '适不适合你 · 3步怎么试'], tailor.hook, 'pop'),
-      mk('d_2', 1, '人话翻译', '先说清它能帮你啥', 'source_evidence', '一分钟听懂它到底有用吗', [u.real_problem_solved.slice(0, 36), `来源：${srcDisp}`], `我把 ${srcDisp} 的原话翻成咱平时聊天的说法。${osNote}，说白了就是：${u.real_problem_solved}你不用每次换个设备就重新找半天记录。`, 'whoosh'),
-      mk('d_3', 2, '零成本试法', '3步照做不白折腾', 'workflow_demo', '真想试，按这 3 步走', ['先看支持系统和更新频率', '拿小任务试跑十分钟'], '如果你听着有点心动，也不用一头扎进去折腾一晚上。第一步先确认支持你手上的设备，第二步拿个小任务试跑十分钟，第三步回头看一眼是不是真的少切了几次窗口，顺手再留下来。', 'pop'),
-      mk('d_4', 3, '坦诚劝退', '这两类人先别装', 'pitfall_card', '真诚说一句：这些人先别动', ['平时用得不频繁？老办法反而稳', u.skeptical_angle.slice(0, 32)], `另外有句实话也得放前面。${u.skeptical_angle} 所以要是你平时也就偶尔问两句问题，完全没必要跟风折腾，把手头顺手的用好就挺值。`, 'alert'),
-      mk('d_5', 4, '轻松收尾', '像朋友交换心得', 'summary_cta', '你现在最顺手的是哪个', ['好工具是拿来省心的', '评论区互通有无'], tailor.close, 'chime'),
+      mk('d_1', 0, '老友开场', '替你省时', 'hook_impact', 'full_host_hook', `先听这三句实在话`, [statBullet, '看完决定装不装'], tailor.hook, 'pop', '实在话', '三件事'),
+      mk('d_2', 1, '人话翻译', '说清用处', 'source_evidence', 'split_evidence', '它到底能帮你啥', [u.real_problem_solved, statBullet], `我替你把 ${srcDisp} 看完了。${osNote}，说白了就是：${u.real_problem_solved} 换设备不用再翻半天记录。`, 'whoosh', '说白了', '换设备'),
+      mk('d_3', 2, '三步试法', '零成本照做', 'workflow_demo', 'pip_visual', '真想试按这 3 步', ['先查系统与更新', '小任务跑十分钟'], '真想试也不用熬夜折腾。第一步看支不支持你的设备，第二步拿小任务试十分钟，第三步觉得真省事再留下。', 'pop', '十分钟', '三步'),
+      mk('d_4', 3, '坦诚劝退', '这两类别动', 'pitfall_card', 'closeup_turn', '这些人可以先省了', ['低频使用没必要', '老办法一样够稳'], `有句实话提前说。${u.skeptical_angle} 平时也就偶尔问两句的话，把手头顺手的用好就挺值。`, 'alert', '劝退', '够稳'),
+      mk('d_5', 4, '轻松收尾', '交换心得', 'summary_cta', 'host_cta', '你最顺手的是哪个', ['省心比追新重要', '评论区聊聊'], tailor.close, 'chime', '省心', '顺手'),
     ];
   }
 
-  scenes = scenes.map((sc, idx) => ({
-    ...sc,
-    narration: enforceHumanCopy(sc.narration, { isHook: idx === 0 }),
-  }));
   const fullScript = scenes.map((s) => s.narration).join('\n');
+  const arch = CREATOR_ARCHETYPES.find((a) => a.default_branch_id === bid) || CREATOR_ARCHETYPES[0];
+
   return {
     branch_id: bid,
     branch_code: br.code,
     branch_name: br.name,
     branch_subtitle: br.subtitle,
+    archetype_id: arch.id,
+    archetype_label: arch.short_label,
     accent: br.accent,
     accent_secondary: br.accent_secondary,
-    inspired_by: br.inspired_by,
+    inspired_by: arch.name,
     title: tailor.title,
-    publish_caption: `${scenes[0].narration}\n${BRAND_PERSONA_DNA.name} · ${br.code}「${br.name}」｜参考页面：${srcDisp}`,
+    publish_caption: `${scenes[0].narration}\n${BRAND_PERSONA_DNA.name} · ${arch.short_label}｜参考页面：${srcDisp}`,
     hashtags: [String(domain || '科技AI').replace('/', ''), br.name, '锋线实验室', '工具观察'],
-    cover_headline: (bid === 'sharp_mythbuster' ? `${sn}值不值？` : bid === 'geek_benchmarker' ? `拆解${sn}` : bid === 'noir_storyteller' ? '越强越累？' : `聊聊${sn}`).slice(0, 12),
-    cover_subheadline: `${br.name} · ${u.cognitive_conflict.slice(0, 16)}`,
+    cover_headline: smartShort(bid === 'sharp_mythbuster' ? `${sn}值不值` : bid === 'geek_benchmarker' ? `拆透${sn}` : bid === 'noir_storyteller' ? '越强越累' : `聊聊${sn}`, 10),
+    cover_subheadline: smartShort(`${arch.short_label} · ${u.cognitive_conflict}`, 16),
     hook_text: scenes[0].narration,
     full_script: fullScript,
     scenes,
@@ -442,24 +621,28 @@ export function buildBranchVariant({ topicTitle, domain, background, sources = [
       base_pitch: br.base_pitch,
       pause_scale: br.pause_scale,
       emotion_intensity: br.emotion_intensity,
+      eq_preset: arch.recommended_eq,
     },
     bgm_style: br.bgm_style,
     bgm_volume: br.bgm_volume,
     editing_strategy: {
       style_id: br.strategy_override[platform] || 'tech_fast_cut',
-      style_name: `${br.code} · ${br.name}`,
+      style_name: `${arch.short_label} · ${br.name}`,
       style_branch_id: bid,
       style_branch_code: br.code,
       style_branch_name: br.name,
       style_branch_subtitle: br.subtitle,
-      inspired_by: br.inspired_by,
+      archetype_id: arch.id,
+      visual_mode: arch.recommended_visual_mode,
+      avatar_preset: arch.recommended_avatar_preset,
+      inspired_by: arch.name,
       target_duration_sec: Math.round(scenes.reduce((a, s) => a + s.duration_hint, 0)),
       shot_pacing_sec: br.shot_pacing_sec,
       default_voice: br.voice_id,
       default_speech_rate: br.base_speech_rate,
       bgm_style: br.bgm_style,
-      visual_theme: { accent: br.accent },
-      decision_reason: br.signature_hook,
+      visual_theme: { accent: br.accent, accent_secondary: br.accent_secondary },
+      decision_reason: arch.craft_note,
     },
     audio_full_path: '',
     audio_15s_path: '',
@@ -479,3 +662,4 @@ export function buildBranchVariant({ topicTitle, domain, background, sources = [
     updated_at: new Date().toISOString(),
   };
 }
+
