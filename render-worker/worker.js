@@ -76,7 +76,7 @@ function splitSubtitleCues(text, durationSec, maxChars = 12) {
   const cleaned = String(text || '').replace(/\s+/g, ' ').trim();
   if (!cleaned) return [];
   const rawParts = cleaned
-    .split(/(?<=[，。！？；：、])|\s+/)
+    .split(/(?<=[，。！？；：、])/)
     .map((s) => s.replace(/[，。；：、]+$/g, '').trim())
     .filter(Boolean);
 
