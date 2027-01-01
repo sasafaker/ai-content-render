@@ -369,7 +369,18 @@ function splitClauses(narration) {
   return out.length ? out : [String(narration || '').trim()];
 }
 
-export async function synthesizeBranchAudioToCache({ scenes, voiceConfig, cacheDir, cacheKey }) {
+// Exact 144-byte silent MPEG-2 Layer III frame (24kHz, mono, 48kbps, 24ms/frame) verified with FFmpeg
+const SILENT_MP3_FRAME_144 = Buffer.alloc(144, 0);
+Buffer.from('fff364c40000000348000000', 'hex').copy(SILENT_MP3_FRAME_144, 0);
+SILENT_MP3_FRAME_144.fill(0x55, 13, 144); // safe zero-energy padding bytes
+
+function buildSilenceMp3(pauseMs) {
+  const frames = Math.max(0, Math.min(80, Math.round(Math.max(0, pauseMs) / 24)));
+  if (!frames) return null;
+  return Buffer.concat(Array.from({ length: frames }, () => SILENT_MP3_FRAME_144));
+}
+
+export async function synthesizeBranchAudioToCache({ scenes, voiceConfig, cacheDir, cacheKey, sceneIndexOffset = 0, totalScenesOverride = null }) {
   fs.mkdirSync(cacheDir, { recursive: true });
   const fullName = `full_${cacheKey}.mp3`;
   const hookName = `hook15_${cacheKey}.mp3`;
@@ -379,6 +390,7 @@ export async function synthesizeBranchAudioToCache({ scenes, voiceConfig, cacheD
   const voiceId = String(voiceConfig?.voice_id || 'zh-CN-YunxiNeural');
   const baseRate = parsePct(voiceConfig?.base_rate || '+2%');
   const basePitch = parsePct(voiceConfig?.base_pitch || '+0Hz');
+  const pauseScale = Math.max(0.6, Math.min(Number(voiceConfig?.pause_scale ?? 1.0), 1.8));
   const intensity = Math.max(0.2, Math.min(Number(voiceConfig?.emotion_intensity ?? 0.55), 1.0));
   const turnMarkers = ['但', '不过', '问题是', '先别', '等等', '反过来', '现实是', '可如果'];
 
@@ -387,11 +399,14 @@ export async function synthesizeBranchAudioToCache({ scenes, voiceConfig, cacheD
   let hookBytes = 0;
   let totalBytes = 0;
   let totalChars = 0;
+  let totalPauseMs = 0;
   let pauseCount = 0;
   const fixes = [];
   const seenRules = new Set();
 
   for (let si = 0; si < scenes.length; si++) {
+    const absSceneIdx = si + Number(sceneIndexOffset || 0);
+    const absTotalScenes = Number(totalScenesOverride || scenes.length);
     const sc = scenes[si];
     const clauses = splitClauses(sc.narration || '');
     for (let ci = 0; ci < clauses.length; ci++) {
@@ -405,22 +420,21 @@ export async function synthesizeBranchAudioToCache({ scenes, voiceConfig, cacheD
       }
       if (!norm || !/[\u4e00-\u9fffA-Za-z0-9]/.test(norm)) continue;
 
-      const isFirst = si === 0 && ci === 0;
+      const isFirst = absSceneIdx === 0 && ci === 0;
       const isQ = /[？?]/.test(clause);
       const isTurn = turnMarkers.some((m) => clause.startsWith(m) || (clause.length > 6 && clause.slice(0, 8).includes(m)));
       const isCaveat = sc.visual_type === 'pitfall_card' || isTurn;
-      const isClose = sc.visual_type === 'summary_cta' && ci === clauses.length - 1;
+      const isClose = (sc.visual_type === 'summary_cta' || absSceneIdx === absTotalScenes - 1) && ci === clauses.length - 1;
 
-      const isHookZone = si === 0 || (hookBytes / MP3_BYTES_PER_SEC < 15.0);
-      let rD = isHookZone ? 3 : (ci % 2 === 0 ? 2 : 0);
+      const isHookZone = absSceneIdx === 0 || (hookBytes / MP3_BYTES_PER_SEC < 15.0);
+      let rD = isHookZone ? 3 : (ci % 2 === 0 ? 1 : -1);
       let pD = isHookZone ? 1 : 0;
-      let pauseMs = 150;
-      if (isFirst) { rD = Math.round(4 + intensity * 2); pD = 2; pauseMs = 180; pauseCount++; }
-      else if (isCaveat) { rD = -3; pD = -2; pauseMs = 250; pauseCount++; }
-      else if (isQ) { rD = 1; pD = 2; pauseMs = 250; pauseCount++; }
-      else if (isClose) { rD = -1; pD = -1; pauseMs = 220; pauseCount++; }
-      else if (/[。；]$/.test(clause)) { pauseMs = 190; pauseCount++; }
-      void pauseMs;
+      let pauseMs = 140;
+      if (isFirst) { rD = Math.round(3 + intensity * 2); pD = 1; pauseMs = 170; pauseCount++; }
+      else if (isCaveat) { rD = -4; pD = -2; pauseMs = 240; pauseCount++; }
+      else if (isQ) { rD = 0; pD = 1; pauseMs = 260; pauseCount++; }
+      else if (isClose) { rD = -2; pD = -1; pauseMs = 220; pauseCount++; }
+      else if (/[。；]$/.test(clause)) { pauseMs = 180; pauseCount++; }
 
       let buf = null;
       let lastErr = null;
@@ -443,6 +457,22 @@ export async function synthesizeBranchAudioToCache({ scenes, voiceConfig, cacheD
         hookChunks.push(buf);
         hookBytes += buf.length;
       }
+
+      // Real pause synthesis scaled by pause_scale (eliminates dead `void pauseMs;` bug!)
+      const scaledPauseMs = Math.round(pauseMs * pauseScale);
+      const isLastGlobal = absSceneIdx === absTotalScenes - 1 && ci === clauses.length - 1;
+      if (!isLastGlobal && scaledPauseMs >= 24) {
+        const silenceBuf = buildSilenceMp3(scaledPauseMs);
+        if (silenceBuf) {
+          chunks.push(silenceBuf);
+          totalBytes += silenceBuf.length;
+          totalPauseMs += scaledPauseMs;
+          if (hookBytes / MP3_BYTES_PER_SEC < 14.5) {
+            hookChunks.push(silenceBuf);
+            hookBytes += silenceBuf.length;
+          }
+        }
+      }
     }
   }
 
@@ -454,7 +484,7 @@ export async function synthesizeBranchAudioToCache({ scenes, voiceConfig, cacheD
   const durationSec = Number((totalBytes / MP3_BYTES_PER_SEC).toFixed(2));
   const hook15Sec = Number((hookBuf.length / MP3_BYTES_PER_SEC).toFixed(2));
   const cps = Number((totalChars / Math.max(durationSec, 0.5)).toFixed(2));
-  const verdict = cps > 5.4 ? '语速偏快建议放慢' : pauseCount < 3 ? '停顿偏少建议舒缓' : cps < 2.9 ? '语速偏慢可略微提速' : '自然流畅';
+  const verdict = cps > 5.4 ? '语速偏快建议放慢' : pauseCount < 2 ? '停顿偏少建议舒缓' : cps < 2.8 ? '语速偏慢可略微提速' : '自然流畅';
 
   return {
     fullFile: fullName,
@@ -463,12 +493,16 @@ export async function synthesizeBranchAudioToCache({ scenes, voiceConfig, cacheD
     audio_15s_url: `/api/tts-cache/${hookName}`,
     duration_sec: durationSec,
     hook_15s_duration_sec: hook15Sec,
+    pause_scale_applied: pauseScale,
+    total_pause_ms: totalPauseMs,
     audition_quality_report: {
       voice_id: voiceId,
       duration_sec: durationSec,
       hook_15s_duration_sec: hook15Sec,
       chars_per_sec: cps,
       pause_count: pauseCount,
+      total_pause_ms: totalPauseMs,
+      pause_scale: pauseScale,
       mean_db: null,
       peak_db: null,
       pronunciation_fixes: fixes,

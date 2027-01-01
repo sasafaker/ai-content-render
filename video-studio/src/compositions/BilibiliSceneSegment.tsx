@@ -32,7 +32,8 @@ const BiliSubtitle: React.FC<{
   accent: string;
   bottomPx: number;
   isSerif: boolean;
-}> = ({ subtitles, currentTimeSec, accent, bottomPx, isSerif }) => {
+  keywords?: string[];
+}> = ({ subtitles, currentTimeSec, accent, bottomPx, isSerif, keywords = [] }) => {
   const active =
     subtitles.find((s) => currentTimeSec >= s.start && currentTimeSec <= s.end + 0.08) ||
     (currentTimeSec <= 0.35 ? subtitles[0] : undefined);
@@ -64,7 +65,7 @@ const BiliSubtitle: React.FC<{
           boxShadow: '0 10px 28px rgba(0,0,0,0.45)',
         }}
       >
-        {highlightText(active.text, [], accent)}
+        {highlightText(active.text, keywords, accent)}
       </div>
     </div>
   );
@@ -129,14 +130,11 @@ export const BilibiliSceneSegment: React.FC<SegmentProps> = (props) => {
     }
 
     if (scene.visual_type === 'data_compare') {
-      const bars = scene.metric_bars?.length ? scene.metric_bars : [
-        { label: '来源可信度', value: 88, max: 100, note: '公开源评估' },
-        { label: '传播关注度', value: 82, max: 100, note: '公开热度' },
-      ];
+      const bars = scene.metric_bars || [];
       return (
         <div style={{ width: '100%', background: theme.card_bg, border: `1.5px solid ${theme.card_border}`, borderRadius: 20, padding: '44px 42px', display: 'flex', flexDirection: 'column', gap: 32 }}>
-          <div style={{ fontSize: 24, color: theme.text_muted }}>公开可验证维度评估（平台未开放数据统一标「未知」）</div>
-          {bars.map((bar, i) => {
+          <div style={{ fontSize: 24, color: theme.text_muted }}>仅展示可核实的公开数据，未披露维度保持留白不编造</div>
+          {bars.length > 0 ? bars.map((bar, i) => {
             const g = spring({ frame: Math.max(0, frame - i * 6 - 3), fps, config: { damping: 16, stiffness: 85 } });
             const ratio = Math.min(1, Math.max(0.05, bar.value / Math.max(bar.max || 100, 1)));
             return (
@@ -152,7 +150,11 @@ export const BilibiliSceneSegment: React.FC<SegmentProps> = (props) => {
                 </div>
               </div>
             );
-          })}
+          }) : (
+            <div style={{ fontSize: 28, color: theme.text_primary, lineHeight: 1.5 }}>
+              {(scene.on_screen_bullets || []).slice(0, 3).join(' / ') || '暂无量化对比数据，已按事实留白处理。'}
+            </div>
+          )}
         </div>
       );
     }
@@ -289,6 +291,7 @@ export const BilibiliSceneSegment: React.FC<SegmentProps> = (props) => {
         accent={accent}
         bottomPx={safeBottom}
         isSerif={isSerif}
+        keywords={scene.highlight_keywords || []}
       />
     </AbsoluteFill>
   );

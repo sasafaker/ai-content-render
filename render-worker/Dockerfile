@@ -45,9 +45,11 @@ RUN cd video-studio \
     && npx remotion browser ensure \
     && npx remotion bundle src/index.ts --out-dir=/app/remotion-bundle
 
-# 3. Copy worker code and self-contained Edge-TTS + narrative engine (no /api/tts-cache dependency!)
+# 3. Copy worker code and self-contained Edge-TTS + voice/audio/narrative engines (no /api/tts-cache dependency!)
 COPY render-worker/worker.js ./worker.js
+COPY render-worker/audioDesign.js ./audioDesign.js
 COPY cloud-app/edgeTts.js ./edgeTts.js
+COPY cloud-app/voiceEngine.js ./voiceEngine.js
 COPY cloud-app/narrativeEngine.js ./narrativeEngine.js
 
 CMD ["node", "worker.js"]

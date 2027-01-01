@@ -304,6 +304,22 @@ export async function probeDuration(mediaPath) {
   return Number.isFinite(val) && val > 0 ? val : 0;
 }
 
+export async function measureAudioDb(audioPath) {
+  try {
+    const { stderr } = await execFileAsync('ffmpeg', [
+      '-hide_banner', '-i', audioPath, '-af', 'volumedetect', '-f', 'null', '-',
+    ]);
+    const mMean = stderr.match(/mean_volume:\s*([-\d.]+)\s*dB/);
+    const mPeak = stderr.match(/max_volume:\s*([-\d.]+)\s*dB/);
+    return {
+      mean_db: mMean ? Number(mMean[1]) : null,
+      peak_db: mPeak ? Number(mPeak[1]) : null,
+    };
+  } catch {
+    return { mean_db: null, peak_db: null };
+  }
+}
+
 /**
  * Commercial mastering pipeline for a single segment:
  * - Tightens dead silence gaps (140ms breathing room)
@@ -311,6 +327,7 @@ export async function probeDuration(mediaPath) {
  * - Sidechain-ducks musical BGM WAV under voiceover
  * - Mixes synced transition SFX cue at segment start
  * - Normalizes to -14 LUFS broadcast loudness
+ * Returns { durationSec, bgmMixed, audioMetrics }
  */
 export async function masterSegmentAndMix({
   rawAudioPath,
@@ -328,11 +345,10 @@ export async function masterSegmentAndMix({
   const eqChain = getEqChain(eqPreset);
   const voiceFilter = [
     'silenceremove=start_periods=1:start_silence=0.06:start_threshold=-42dB',
-    'silenceremove=stop_periods=-1:stop_duration=0.20:stop_threshold=-42dB:stop_silence=0.14',
+    'silenceremove=stop_periods=-1:stop_duration=0.28:stop_threshold=-42dB:stop_silence=0.16',
     `${tempoFilter}${eqChain}`,
   ].join(',');
 
-  // First polish pure voiceover to measure exact duration for accurate BGM/fade envelopes
   const voPolishedPath = path.join(workDir, `vo_polished_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.wav`);
   await execFileAsync('ffmpeg', [
     '-y', '-hide_banner', '-loglevel', 'error',
@@ -355,7 +371,11 @@ export async function masterSegmentAndMix({
       outWavPath,
     ]);
     fs.rmSync(voPolishedPath, { force: true });
-    return await probeDuration(outWavPath);
+    return {
+      durationSec: await probeDuration(outWavPath),
+      bgmMixed: false,
+      audioMetrics: await measureAudioDb(outWavPath),
+    };
   }
 
   const inputs = ['-i', voPolishedPath];
@@ -390,6 +410,7 @@ export async function masterSegmentAndMix({
 
   filterParts.push(`${mixTags.join('')}amix=inputs=${mixTags.length}:duration=first:normalize=0:dropout_transition=0,loudnorm=I=-14:TP=-1.2:LRA=9[out]`);
 
+  let bgmMixed = false;
   try {
     await execFileAsync('ffmpeg', [
       '-y', '-hide_banner', '-loglevel', 'error',
@@ -400,6 +421,7 @@ export async function masterSegmentAndMix({
       '-ar', '48000', '-ac', '2',
       outWavPath,
     ]);
+    bgmMixed = Boolean(useBgm);
   } catch (err) {
     console.warn('[audioDesign] mix fallback to voice-only:', err?.message || err);
     await execFileAsync('ffmpeg', [
@@ -412,5 +434,9 @@ export async function masterSegmentAndMix({
   } finally {
     fs.rmSync(voPolishedPath, { force: true });
   }
-  return await probeDuration(outWavPath);
+  return {
+    durationSec: await probeDuration(outWavPath),
+    bgmMixed,
+    audioMetrics: await measureAudioDb(outWavPath),
+  };
 }

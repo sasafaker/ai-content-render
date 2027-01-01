@@ -70,6 +70,12 @@ export interface SceneItem {
   highlight_keywords?: string[];
   fact_tag?: string;
   beat?: string;
+  shot_goal?: string;
+  visual_subject?: string;
+  camera_motion?: string;
+  shot_size?: string;
+  subtitle_position?: string;
+  narration_sync_anchor?: string;
 }
 
 export interface SegmentProps {
@@ -92,6 +98,10 @@ export interface CommercialSegmentProps extends SegmentProps {
   visualMode?: 'digital_human_studio' | 'masked_editorial' | 'kinetic_broll';
   creatorLabel?: string;
   brandName?: string;
+  branchCode?: string;
+  branchName?: string;
+  narrativeStructure?: string;
+  coreThesis?: string;
   avatarRel?: string;
   avatarIsVideo?: boolean;
   screenshotRel?: string;

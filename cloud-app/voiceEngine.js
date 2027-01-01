@@ -21,6 +21,7 @@ export const BGM_PRESETS = [
   { id: 'tech_pulse', label: '极客脉冲', desc: '122 BPM 科技合成琶音，适合实测拆解' },
   { id: 'suspense_pulse', label: '悬念张力', desc: '92 BPM 纪实低频氛围，适合故事反转' },
   { id: 'warm_lofi', label: '暖调 Lo-Fi', desc: '84 BPM 电钢琴轻律动，适合老友种草' },
+  { id: 'editorial_ambient', label: '杂志极简', desc: '104 BPM 轻盈克制氛围，适合深度纪实与小红书笔记' },
   { id: 'none', label: '纯人声', desc: '不叠加背景音乐' },
 ];
 
@@ -39,14 +40,16 @@ export function getVoiceEngineStatus() {
       configured: true,
       cost_tier: 'free',
       supports_clone: false,
+      supports_emotion_acting: false,
       label: 'Edge-TTS Pro（$0 免费默认）',
-      note: '已启用分句动态语调 + FFmpeg 气口压缩 + EQ 润色',
+      note: '支持分句语速、音高、真实静音停顿与 EQ 响度控制；不支持演员级微情绪或哭笑叹息。',
       env: '无需密钥',
     },
     fish_audio: {
       configured: Boolean(process.env.FISH_API_KEY),
       cost_tier: 'paid_api',
       supports_clone: true,
+      supports_emotion_acting: true,
       label: 'Fish Audio S1（声音克隆性价比首选）',
       note: '上传 10~30 秒干声获取 reference_id，真人情绪极强',
       env: 'FISH_API_KEY',
@@ -55,6 +58,7 @@ export function getVoiceEngineStatus() {
       configured: Boolean(process.env.MINIMAX_API_KEY && process.env.MINIMAX_GROUP_ID),
       cost_tier: 'paid_api',
       supports_clone: true,
+      supports_emotion_acting: true,
       label: 'MiniMax Speech-02（中文自然度天花板）',
       note: '支持复刻本人声线与细粒度情绪',
       env: 'MINIMAX_API_KEY + MINIMAX_GROUP_ID',
@@ -63,6 +67,7 @@ export function getVoiceEngineStatus() {
       configured: Boolean(process.env.ELEVENLABS_API_KEY),
       cost_tier: 'paid_api',
       supports_clone: true,
+      supports_emotion_acting: true,
       label: 'ElevenLabs Multilingual v2',
       note: '适合双语/出海与电影级旁白',
       env: 'ELEVENLABS_API_KEY',
@@ -71,6 +76,7 @@ export function getVoiceEngineStatus() {
       configured: Boolean(process.env.DASHSCOPE_API_KEY),
       cost_tier: 'paid_api',
       supports_clone: true,
+      supports_emotion_acting: true,
       label: '阿里 CosyVoice（阿里云百炼）',
       note: '低延迟中文声音复刻与多情感播报',
       env: 'DASHSCOPE_API_KEY',
@@ -87,6 +93,10 @@ export function getVoiceEngineStatus() {
   };
 }
 
+export function getVoiceCapabilities() {
+  return getVoiceEngineStatus();
+}
+
 function clamp(v, lo, hi, fallback) {
   const n = Number(v);
   if (!Number.isFinite(n)) return fallback;
@@ -95,14 +105,14 @@ function clamp(v, lo, hi, fallback) {
 
 function speedToRatePct(speed, fallbackRate = '+4%') {
   if (speed === undefined || speed === null || speed === '') return fallbackRate;
-  const s = clamp(speed, 0.88, 1.22, 1.06);
-  const pct = Math.max(-14, Math.min(22, Math.round((s - 1.0) * 100)));
+  const s = clamp(speed, 0.85, 1.30, 1.06);
+  const pct = Math.max(-15, Math.min(30, Math.round((s - 1.0) * 100)));
   return pct >= 0 ? `+${pct}%` : `${pct}%`;
 }
 
 function pitchHzToFmt(pitchHz, fallbackPitch = '+0Hz') {
   if (pitchHz === undefined || pitchHz === null || pitchHz === '') return fallbackPitch;
-  const h = Math.round(clamp(pitchHz, -6, 6, 0));
+  const h = Math.round(clamp(pitchHz, -8, 8, 0));
   return h >= 0 ? `+${h}Hz` : `${h}Hz`;
 }
 
@@ -124,6 +134,7 @@ async function synthFishAudio({ text, voiceConfig, outPath }) {
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(30000),
   });
   if (!res.ok) throw new Error(`Fish Audio HTTP ${res.status}`);
   const buf = Buffer.from(await res.arrayBuffer());
@@ -152,6 +163,7 @@ async function synthMinimax({ text, voiceConfig, outPath }) {
       },
       audio_setting: { sample_rate: 32000, bitrate: 128000, format: 'mp3', channel: 1 },
     }),
+    signal: AbortSignal.timeout(30000),
   });
   if (!res.ok) throw new Error(`MiniMax HTTP ${res.status}`);
   const data = await res.json();
@@ -181,6 +193,7 @@ async function synthElevenLabs({ text, voiceConfig, outPath }) {
         speed: clamp(voiceConfig?.speed, 0.88, 1.22, 1.05),
       },
     }),
+    signal: AbortSignal.timeout(30000),
   });
   if (!res.ok) throw new Error(`ElevenLabs HTTP ${res.status}`);
   const buf = Buffer.from(await res.arrayBuffer());
@@ -205,6 +218,7 @@ async function synthCosyVoice({ text, voiceConfig, outPath }) {
       response_format: 'mp3',
       speed: clamp(voiceConfig?.speed, 0.88, 1.22, 1.06),
     }),
+    signal: AbortSignal.timeout(30000),
   });
   if (!res.ok) throw new Error(`CosyVoice HTTP ${res.status}`);
   const buf = Buffer.from(await res.arrayBuffer());
@@ -217,7 +231,7 @@ async function synthCosyVoice({ text, voiceConfig, outPath }) {
  * Unified commercial voice synthesis entry point.
  * Returns edgeTts.js-compatible result shape + engine telemetry.
  */
-export async function synthesizeCommercialVoice({ scenes, voiceConfig = {}, cacheDir, cacheKey }) {
+export async function synthesizeCommercialVoice({ scenes, voiceConfig = {}, cacheDir, cacheKey, sceneIndexOffset = 0, totalScenesOverride = null }) {
   fs.mkdirSync(cacheDir, { recursive: true });
   const requestedEngine = String(voiceConfig.engine || 'edge_tts_pro').trim();
   const status = getVoiceEngineStatus();
@@ -247,6 +261,7 @@ export async function synthesizeCommercialVoice({ scenes, voiceConfig = {}, cach
           engine_used: requestedEngine,
           engine_requested: requestedEngine,
           fallback_reason: '',
+          voiceFallbackNote: '',
           applied_speed_in_tts: true,
           audition_quality_report: {
             engine: requestedEngine,
@@ -268,8 +283,8 @@ export async function synthesizeCommercialVoice({ scenes, voiceConfig = {}, cach
     voice_id: String(voiceConfig.voice_id || 'zh-CN-YunxiNeural'),
     base_rate: speedToRatePct(voiceConfig.speed, voiceConfig.base_rate || '+4%'),
     base_pitch: pitchHzToFmt(voiceConfig.pitch_hz, voiceConfig.base_pitch || '+0Hz'),
-    pause_scale: clamp(voiceConfig.pause_scale, 0.70, 1.35, 0.96),
-    emotion_intensity: clamp(voiceConfig.emotion_intensity, 0.30, 0.90, 0.62),
+    pause_scale: clamp(voiceConfig.pause_scale, 0.60, 1.80, 1.0),
+    emotion_intensity: clamp(voiceConfig.emotion_intensity, 0.20, 1.0, 0.55),
   };
 
   const out = await synthesizeBranchAudioToCache({
@@ -277,6 +292,8 @@ export async function synthesizeCommercialVoice({ scenes, voiceConfig = {}, cach
     voiceConfig: effectiveVoice,
     cacheDir,
     cacheKey,
+    sceneIndexOffset,
+    totalScenesOverride,
   });
 
   return {
@@ -284,6 +301,7 @@ export async function synthesizeCommercialVoice({ scenes, voiceConfig = {}, cach
     engine_used: 'edge_tts_pro',
     engine_requested: requestedEngine,
     fallback_reason: fallbackReason,
+    voiceFallbackNote: fallbackReason,
     applied_speed_in_tts: true,
   };
 }

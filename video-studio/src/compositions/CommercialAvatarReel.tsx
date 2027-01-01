@@ -126,9 +126,10 @@ const ViralSubtitle: React.FC<{
   if (!active) return null;
 
   const localSec = Math.max(0, currentTimeSec - active.start);
-  const pop = spring({ frame: Math.round(localSec * fps), fps, config: { damping: 14, stiffness: 220 } });
-  const scale = interpolate(pop, [0, 1], [0.88, 1.0]);
-  const text = active.text.length > 13 ? active.text.slice(0, 13) : active.text;
+  const pop = spring({ frame: Math.round(localSec * fps), fps, config: { damping: 16, stiffness: 200 } });
+  const scale = interpolate(pop, [0, 1], [0.94, 1.0]);
+  const text = active.text.trim();
+  const isLong = text.length > 14;
 
   return (
     <div
@@ -146,17 +147,21 @@ const ViralSubtitle: React.FC<{
       <div
         style={{
           fontFamily: FONT_SANS,
-          fontSize,
+          fontSize: isLong ? Math.max(36, fontSize - 6) : fontSize,
           fontWeight: 900,
           color: '#FFFFFF',
           textAlign: 'center',
-          letterSpacing: 1.5,
-          lineHeight: 1.2,
-          WebkitTextStroke: `${Math.max(4, Math.round(fontSize * 0.14))}px rgba(6, 8, 14, 0.94)`,
+          letterSpacing: 1.0,
+          lineHeight: 1.24,
+          maxWidth: '94%',
+          WebkitTextStroke: `${Math.max(4, Math.round(fontSize * 0.13))}px rgba(6, 8, 14, 0.94)`,
           paintOrder: 'stroke fill',
-          textShadow: '0 8px 26px rgba(0,0,0,0.88), 0 2px 6px rgba(0,0,0,0.95)',
+          textShadow: '0 8px 24px rgba(0,0,0,0.88), 0 2px 6px rgba(0,0,0,0.95)',
           transform: `scale(${scale.toFixed(3)})`,
-          whiteSpace: 'nowrap',
+          whiteSpace: 'normal',
+          textWrap: 'balance',
+          wordBreak: 'keep-all',
+          overflowWrap: 'break-word',
         }}
       >
         {renderHighlighted(text, keywords, accent === '#F43F5E' ? '#FACC15' : accent)}
@@ -175,10 +180,10 @@ export const CommercialAvatarReel: React.FC<CommercialSegmentProps> = (props) =>
   const isXhs = props.platform === 'xiaohongshu' || (width === 1080 && height === 1440);
 
   const theme = props.strategy?.visual_theme || ({} as CommercialSegmentProps['strategy']['visual_theme']);
-  const accent = theme.accent || '#F43F5E';
-  const accent2 = theme.accent_secondary || '#38BDF8';
-  const bg1 = theme.bg_primary || '#090B12';
-  const bg2 = theme.bg_secondary || '#161124';
+  const accent = theme.accent || '#E5A00D';
+  const accent2 = theme.accent_secondary || '#94A3B8';
+  const bg1 = theme.bg_primary || '#0C0D10';
+  const bg2 = theme.bg_secondary || '#13151A';
 
   const visualMode = props.visualMode || 'digital_human_studio';
   const avatarRel = props.avatarRel || 'avatars/masked_geek.jpg';
@@ -195,30 +200,33 @@ export const CommercialAvatarReel: React.FC<CommercialSegmentProps> = (props) =>
             ? 'host_cta'
             : 'pip_visual');
 
-  // Subtle living audio energy (uses real precomputed envelope when provided, else rhythmic speech proxy)
+  // Use ONLY real precomputed audio energy envelope (never invent fake waves!)
   const energyArr = props.audioEnergy || [];
+  const hasRealAudioEnergy = energyArr.length > 0;
   const energyIdx = Math.min(energyArr.length - 1, Math.floor(progress * Math.max(1, energyArr.length)));
-  const rawEnergy = energyArr.length > 0 ? energyArr[energyIdx] || 0 : 0.45 + 0.4 * Math.abs(Math.sin(frame * 0.24)) * Math.abs(Math.cos(frame * 0.09));
-  const energy = Math.max(0.15, Math.min(1, rawEnergy));
+  const energy = hasRealAudioEnergy ? Math.max(0.12, Math.min(1, energyArr[energyIdx] || 0)) : 0;
 
-  // Damped spring entrance + gentle living breathing motion (eliminates PPT stillness!)
-  const enter = spring({ frame, fps, config: { damping: 16, stiffness: 150, mass: 0.9 } });
-  const punchZoom = interpolate(enter, [0, 1], [1.055, 1.0]);
-  const slowPush = interpolate(progress, [0, 1], [1.0, 1.065]);
-  const breathY = Math.sin(frame * 0.09) * 3.5;
-  const hostScale = (layout === 'closeup_turn' ? 1.09 : 1.0) * slowPush * punchZoom;
-  const cardSlideY = interpolate(enter, [0, 1], [38, 0]);
-  const cardOpacity = interpolate(enter, [0, 0.7], [0, 1], { extrapolateRight: 'clamp' });
+  // Damped spring entrance + gentle restrained push-in motion (cinema-grade, no PPT stillness)
+  const enter = spring({ frame, fps, config: { damping: 18, stiffness: 140, mass: 0.9 } });
+  const punchZoom = interpolate(enter, [0, 1], [1.045, 1.0]);
+  const slowPush = interpolate(progress, [0, 1], [1.0, 1.055]);
+  const breathY = Math.sin(frame * 0.08) * 2.5;
+  const hostScale = (layout === 'closeup_turn' ? 1.07 : 1.0) * slowPush * punchZoom;
+  const cardSlideY = interpolate(enter, [0, 1], [32, 0]);
+  const cardOpacity = interpolate(enter, [0, 0.72], [0, 1], { extrapolateRight: 'clamp' });
 
   const globalPct = (props.globalStartRatio + progress * (props.globalEndRatio - props.globalStartRatio)) * 100;
-  const orbX = Math.sin(frame * 0.02 + props.sceneIndex * 1.4) * 55;
-  const orbY = Math.cos(frame * 0.018 + props.sceneIndex) * 40;
+  const orbX = Math.sin(frame * 0.015 + props.sceneIndex * 1.4) * 42;
+  const orbY = Math.cos(frame * 0.014 + props.sceneIndex) * 32;
 
-  const safeTop = isLandscape ? 42 : isXhs ? 68 : 96;
-  const safeBottomSub = isLandscape ? 78 : isXhs ? 150 : 310;
-  const sidePad = isLandscape ? 64 : 44;
-  const subRight = isLandscape ? 64 : isXhs ? 44 : 118;
-  const subFontSize = isLandscape ? 48 : isXhs ? 46 : 52;
+  const sz = props.safeZone;
+  const safeTop = sz?.top_px ?? (isLandscape ? 42 : isXhs ? 68 : 96);
+  const safeBottomSub = sz?.bottom_px
+    ? Math.max(isLandscape ? 64 : isXhs ? 130 : 270, Math.min(isLandscape ? 140 : isXhs ? 220 : 390, sz.bottom_px))
+    : isLandscape ? 78 : isXhs ? 150 : 310;
+  const sidePad = sz?.left_px ?? (isLandscape ? 64 : 44);
+  const subRight = sz?.right_px ?? (isLandscape ? 64 : isXhs ? 44 : 118);
+  const subFontSize = isLandscape ? 46 : isXhs ? 44 : 50;
 
   const bullets = (props.scene.on_screen_bullets || []).filter(Boolean).slice(0, 2);
   const keywords = props.scene.highlight_keywords || [];
@@ -303,9 +311,9 @@ export const CommercialAvatarReel: React.FC<CommercialSegmentProps> = (props) =>
             border: '1px solid rgba(255,255,255,0.14)',
           }}
         >
-          <AudioBars energy={energy} accent={accent} count={4} height={20} />
-          <span style={{ fontFamily: FONT_SANS, fontSize: 18, fontWeight: 700, color: 'rgba(255,255,255,0.84)' }}>
-            {props.scene.beat || `0${props.sceneIndex + 1}/0${props.totalScenes}`}
+          {hasRealAudioEnergy && <AudioBars energy={energy} accent={accent} count={4} height={18} />}
+          <span style={{ fontFamily: FONT_SANS, fontSize: 18, fontWeight: 700, color: 'rgba(255,255,255,0.86)' }}>
+            {props.branchCode ? `${props.branchCode} · ` : ''}{props.scene.beat || `0${props.sceneIndex + 1}/0${props.totalScenes}`}
           </span>
         </div>
       </div>
@@ -465,17 +473,7 @@ export const CommercialAvatarReel: React.FC<CommercialSegmentProps> = (props) =>
         }}
       />
 
-      {/* Subtle studio perspective grid */}
-      <div
-        style={{
-          position: 'absolute',
-          inset: 0,
-          backgroundImage:
-            'linear-gradient(rgba(255,255,255,0.032) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.032) 1px, transparent 1px)',
-          backgroundSize: '64px 64px',
-          opacity: visualMode === 'kinetic_broll' ? 0.9 : 0.45,
-        }}
-      />
+      {/* Clean cinema gradient backdrop (no decorative grid overlay) */}
 
       {/* ========== LAYOUT 1: FULL HOST HOOK / CLOSEUP TURN / HOST CTA ========== */}
       {(layout === 'full_host_hook' || layout === 'closeup_turn' || layout === 'host_cta') && (

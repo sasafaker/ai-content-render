@@ -504,12 +504,7 @@ export const DouyinSceneSegment: React.FC<SegmentProps> = (props) => {
     }
 
     if (scene.visual_type === 'data_compare') {
-      const bars = scene.metric_bars && scene.metric_bars.length > 0
-        ? scene.metric_bars
-        : [
-            { label: '信源可信度', value: 84, max: 100, note: '公开评估' },
-            { label: '传播关注度', value: 78, max: 100, note: '趋势评估' },
-          ];
+      const bars = scene.metric_bars || [];
       return (
         <div style={{ width: '100%', paddingTop: 40 }}>
           {renderBadge()}
@@ -526,7 +521,7 @@ export const DouyinSceneSegment: React.FC<SegmentProps> = (props) => {
             {scene.on_screen_title}
           </h2>
           <p style={{ fontSize: 28, color: theme.text_muted, margin: '0 0 40px 0' }}>
-            注：仅展示公开可验证维度评估，缺失平台内部数据统一标记「未知」。
+            仅展示可核实的公开数据，未披露维度保持留白不编造。
           </p>
           <div
             style={{
@@ -539,7 +534,7 @@ export const DouyinSceneSegment: React.FC<SegmentProps> = (props) => {
               gap: 36,
             }}
           >
-            {bars.map((bar, i) => {
+            {bars.length > 0 ? bars.map((bar, i) => {
               const barGrow = spring({ frame: Math.max(0, frame - i * 6 - 3), fps, config: { damping: 16, stiffness: 90 } });
               const ratio = Math.min(1, Math.max(0.04, bar.value / Math.max(bar.max || 100, 1)));
               return (
@@ -566,7 +561,11 @@ export const DouyinSceneSegment: React.FC<SegmentProps> = (props) => {
                   )}
                 </div>
               );
-            })}
+            }) : (
+              <div style={{ fontSize: 32, color: theme.text_primary, lineHeight: 1.55, fontWeight: 700 }}>
+                {(scene.on_screen_bullets || []).slice(0, 3).join(' · ') || '暂无可核实的量化数据，保持留白不编造。'}
+              </div>
+            )}
           </div>
           {scene.assetRel && (
             <div style={{ marginTop: 28, borderRadius: 18, overflow: 'hidden', height: 280, border: `1px solid ${theme.card_border}` }}>
