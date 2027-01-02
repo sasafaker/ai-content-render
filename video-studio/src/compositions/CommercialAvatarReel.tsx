@@ -39,23 +39,17 @@ function renderHighlighted(text: string, keywords: string[], color: string): Rea
 }
 
 const FilmGrain: React.FC = () => (
-  <svg
+  <div
     style={{
       position: 'absolute',
       inset: 0,
-      width: '100%',
-      height: '100%',
-      opacity: 0.038,
+      backgroundImage: `url(${staticFile('grain.png')})`,
+      backgroundRepeat: 'repeat',
+      opacity: 0.04,
       pointerEvents: 'none',
-      mixBlendMode: 'overlay',
       zIndex: 90,
     }}
-  >
-    <filter id="grainFilter">
-      <feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="2" stitchTiles="stitch" />
-    </filter>
-    <rect width="100%" height="100%" filter="url(#grainFilter)" />
-  </svg>
+  />
 );
 
 const AudioBars: React.FC<{ energy: number; accent: string; count?: number; height?: number }> = ({
@@ -94,7 +88,7 @@ const HostMedia: React.FC<{
   translateY?: number;
   filterCss?: string;
   objectPosition?: string;
-}> = ({ avatarRel, isVideo, scale = 1, translateY = 0, filterCss = 'contrast(1.04) saturate(1.05)', objectPosition = '50% 22%' }) => {
+}> = ({ avatarRel, isVideo, scale = 1, translateY = 0, filterCss = '', objectPosition = '50% 22%' }) => {
   const src = staticFile(avatarRel);
   const style: React.CSSProperties = {
     width: '100%',
@@ -102,7 +96,7 @@ const HostMedia: React.FC<{
     objectFit: 'cover',
     objectPosition,
     transform: `scale(${scale.toFixed(4)}) translateY(${translateY.toFixed(1)}px)`,
-    filter: filterCss,
+    ...(filterCss ? { filter: filterCss } : {}),
   };
   if (isVideo) {
     return <OffthreadVideo src={src} muted style={style} />;
@@ -230,12 +224,7 @@ export const CommercialAvatarReel: React.FC<CommercialSegmentProps> = (props) =>
 
   const bullets = (props.scene.on_screen_bullets || []).filter(Boolean).slice(0, 2);
   const keywords = props.scene.highlight_keywords || [];
-  const hostFilter =
-    visualMode === 'masked_editorial'
-      ? 'contrast(1.08) saturate(0.95) brightness(0.98)'
-      : layout === 'closeup_turn'
-        ? 'contrast(1.09) saturate(0.92)'
-        : 'contrast(1.04) saturate(1.06)';
+  const hostFilter = '';
 
   const renderTopHud = () => (
     <div
@@ -277,9 +266,8 @@ export const CommercialAvatarReel: React.FC<CommercialSegmentProps> = (props) =>
             gap: 10,
             padding: '10px 18px',
             borderRadius: 999,
-            backgroundColor: 'rgba(8, 12, 20, 0.68)',
+            backgroundColor: 'rgba(12, 13, 16, 0.88)',
             border: `1.5px solid ${accent}66`,
-            backdropFilter: 'blur(12px)',
           }}
         >
           <span
@@ -457,7 +445,6 @@ export const CommercialAvatarReel: React.FC<CommercialSegmentProps> = (props) =>
           background: `radial-gradient(circle, ${layout === 'closeup_turn' ? '#EF444448' : `${accent}44`} 0%, transparent 70%)`,
           top: -160 + orbY,
           left: -140 + orbX,
-          filter: 'blur(36px)',
         }}
       />
       <div
@@ -469,7 +456,6 @@ export const CommercialAvatarReel: React.FC<CommercialSegmentProps> = (props) =>
           background: `radial-gradient(circle, ${accent2}36 0%, transparent 70%)`,
           bottom: -140 - orbY,
           right: -120 - orbX,
-          filter: 'blur(40px)',
         }}
       />
 
@@ -562,13 +548,12 @@ export const CommercialAvatarReel: React.FC<CommercialSegmentProps> = (props) =>
                   style={{
                     padding: '10px 20px',
                     borderRadius: 14,
-                    backgroundColor: i === 0 ? `${accent}E6` : 'rgba(10, 14, 24, 0.78)',
+                    backgroundColor: i === 0 ? `${accent}E6` : 'rgba(12, 13, 16, 0.88)',
                     border: i === 0 ? '1px solid rgba(255,255,255,0.28)' : `1.5px solid ${accent2}88`,
                     color: '#FFFFFF',
                     fontSize: isLandscape ? 24 : 26,
                     fontWeight: 800,
                     boxShadow: '0 10px 24px rgba(0,0,0,0.45)',
-                    backdropFilter: 'blur(8px)',
                   }}
                 >
                   {b}
@@ -683,10 +668,9 @@ export const CommercialAvatarReel: React.FC<CommercialSegmentProps> = (props) =>
               style={{
                 padding: isLandscape ? '42px 46px' : '40px 36px',
                 borderRadius: 34,
-                background: 'rgba(12, 18, 30, 0.84)',
+                background: 'rgba(12, 13, 16, 0.90)',
                 border: `2px solid ${accent}44`,
                 boxShadow: '0 28px 68px rgba(0,0,0,0.62)',
-                backdropFilter: 'blur(18px)',
               }}
             >
               <div style={{ fontSize: 22, fontWeight: 800, color: accent2, marginBottom: 14, letterSpacing: 1.5 }}>

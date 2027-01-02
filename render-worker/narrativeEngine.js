@@ -338,8 +338,10 @@ export function extractEntities(topicTitle, background, domain, sources = [], ve
   const repoM = String(topicTitle || '').match(/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/);
   const subject = repoM
     ? repoM[1]
-    : smartShort(String(topicTitle || '').replace(/^[【[]?[^】\]]{0,2}[】\]]?\s*/, '').replace(/^(GitHub\s*飙升项目|GitHub\s*热门项目|测试选题[:：]?)\s*/i, '').split(/[：:|｜？?]/)[0], 14) || smartShort(topicTitle, 12);
-  const nums = Array.from(new Set(combined.match(/\d+(?:\.\d+)?(?:%|％|万|亿|美元|元|倍|年|月|日|天|款|股|pp)?/g) || [])).slice(0, 6);
+    : smartShort(String(topicTitle || '').replace(/^(?:【[^】]{1,12}】|\[[^\]]{1,12}\])\s*/, '').replace(/^(GitHub\s*飙升项目|GitHub\s*热门项目|测试选题[:：]?)\s*/i, '').split(/[：:|｜？?]/)[0], 20) || smartShort(topicTitle, 18);
+  const rawNums = Array.from(new Set(combined.match(/\d+(?:\.\d+)?(?:%|％|万|亿|美元|元|倍|年|月|日|天|款|股|pp)?/g) || []));
+  const nonYearNums = rawNums.filter((n) => !/^(?:19|20)\d{2}年?$/.test(n));
+  const nums = (nonYearNums.length > 0 ? nonYearNums : rawNums).slice(0, 6);
   const srcDisplay = cleanSourceDisplay(sources[0]?.name || (webContext?.kind === 'github_repo' ? 'GitHub 仓库主页' : '一手公开资料'));
   const srcUrl = sources[0]?.url || webContext?.url || '';
   const factClean = smartShort(String(verifiedFacts[0]?.claim || webContext?.description || background || topicTitle || ''), 62);

@@ -543,7 +543,11 @@ async function run() {
         '--codec=h264',
         '--pixel-format=yuv420p',
         '--muted',
+        '--gl=swiftshader',
         '--concurrency=2',
+        '--image-format=jpeg',
+        '--jpeg-quality=85',
+        '--x264-preset=ultrafast',
         '--log=error',
       ], { cwd: VIDEO_STUDIO_DIR, maxBuffer: 12 * 1024 * 1024 });
 
